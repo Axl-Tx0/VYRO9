@@ -42,7 +42,8 @@ data class InspectedMedia(
     val thumbnailPath: String?,
     val waveformSamples: List<Float>,
     val beatMarkersMs: List<Long>,
-    val estimatedBpm: Int
+    val estimatedBpm: Int,
+    val hasExplicitTitle: Boolean = false
 )
 
 object MediaInspector {
@@ -79,7 +80,9 @@ object MediaInspector {
             sourceUri.toString()
         }
 
-        val displayName = queryDisplayName(context, sourceUri) ?: fallbackName
+        val rawDisplayName = queryDisplayName(context, sourceUri)
+        var metaTitle: String? = null
+        var metaArtist: String? = null
 
         var durationMs = if (mediaType == MediaType.IMAGE) 5000L else 8000L
         var thumbPath: String? = null
@@ -95,6 +98,8 @@ object MediaInspector {
                 } else {
                     retriever.setDataSource(context, sourceUri)
                 }
+                metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 durationMs = durStr?.toLongOrNull()?.coerceAtLeast(500L) ?: 8000L
                 val bmp = retriever.getFrameAtTime(
@@ -136,6 +141,8 @@ object MediaInspector {
                 } else {
                     retriever.setDataSource(context, sourceUri)
                 }
+                metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 durationMs = durStr?.toLongOrNull()?.coerceAtLeast(1000L) ?: 15000L
             } catch (e: Exception) {
@@ -149,16 +156,141 @@ object MediaInspector {
             bpm = audioAnalysis.third
         }
 
+        val (resolvedTitle, explicitTitle) = resolveAutoTitle(
+            metaTitle = metaTitle,
+            metaArtist = metaArtist,
+            rawDisplayName = rawDisplayName,
+            mediaType = mediaType,
+            fallbackName = fallbackName
+        )
+
         InspectedMedia(
             localUri = resolvedUri,
-            displayName = displayName,
+            displayName = resolvedTitle,
             durationMs = durationMs,
             thumbnailPath = thumbPath,
             waveformSamples = waveform,
             beatMarkersMs = beats,
-            estimatedBpm = bpm
+            estimatedBpm = bpm,
+            hasExplicitTitle = explicitTitle
         )
     }
+
+    suspend fun peekMediaTitle(
+        context: Context,
+        sourceUri: Uri,
+        mediaType: MediaType,
+        fallbackName: String = if (mediaType == MediaType.AUDIO) "Canción" else "Video"
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val rawDisplayName = queryDisplayName(context, sourceUri)
+        var metaTitle: String? = null
+        var metaArtist: String? = null
+        if (mediaType == MediaType.AUDIO || mediaType == MediaType.VIDEO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, sourceUri)
+                metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            } catch (_: Exception) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        resolveAutoTitle(
+            metaTitle = metaTitle,
+            metaArtist = metaArtist,
+            rawDisplayName = rawDisplayName,
+            mediaType = mediaType,
+            fallbackName = fallbackName
+        )
+    }
+
+    fun resolveAutoTitle(
+        metaTitle: String?,
+        metaArtist: String?,
+        rawDisplayName: String?,
+        mediaType: MediaType,
+        fallbackName: String
+    ): Pair<String, Boolean> {
+        val cleanMetaTitle = sanitizeTitleCandidate(metaTitle)
+        val cleanMetaArtist = sanitizeTitleCandidate(metaArtist)
+        val cleanFileTitle = sanitizeFileNameTitle(rawDisplayName)
+
+        if (mediaType == MediaType.AUDIO) {
+            if (cleanMetaTitle != null) {
+                val combined = if (
+                    cleanMetaArtist != null &&
+                    !cleanMetaTitle.contains(cleanMetaArtist, ignoreCase = true)
+                ) {
+                    val candidate = "$cleanMetaTitle — $cleanMetaArtist"
+                    if (candidate.length <= 60) candidate else cleanMetaTitle.take(60)
+                } else {
+                    cleanMetaTitle.take(60)
+                }
+                return combined to true
+            }
+            if (cleanFileTitle != null) {
+                return cleanFileTitle.take(60) to true
+            }
+            return fallbackName to false
+        }
+
+        if (mediaType == MediaType.VIDEO) {
+            if (cleanMetaTitle != null && !isGenericMediaTitle(cleanMetaTitle)) {
+                return cleanMetaTitle.take(60) to true
+            }
+            if (cleanFileTitle != null) {
+                return cleanFileTitle.take(60) to true
+            }
+            return fallbackName to false
+        }
+
+        if (cleanFileTitle != null) {
+            return cleanFileTitle.take(60) to true
+        }
+        return fallbackName to false
+    }
+
+    private fun sanitizeFileNameTitle(raw: String?): String? {
+        val base = raw.orEmpty()
+            .substringAfterLast('/')
+            .trim()
+            .replace(
+                Regex("\\.(mp4|mov|mkv|webm|3gp|avi|mp3|m4a|wav|aac|flac|ogg|opus|jpg|jpeg|png|webp|heic)$", RegexOption.IGNORE_CASE),
+                ""
+            )
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return sanitizeTitleCandidate(base)
+    }
+
+    private fun sanitizeTitleCandidate(raw: String?): String? {
+        val clean = raw.orEmpty()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (clean.isBlank()) return null
+        if (clean.equals("<unknown>", ignoreCase = true) ||
+            clean.equals("unknown", ignoreCase = true) ||
+            clean.equals("null", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (Regex("^\\d+$").matches(clean)) return null
+        if (isGenericMediaTitle(clean)) return null
+        return clean
+    }
+
+    private fun isGenericMediaTitle(clean: String): Boolean =
+        clean.equals("video", ignoreCase = true) ||
+            clean.equals("audio", ignoreCase = true) ||
+            clean.equals("image", ignoreCase = true) ||
+            clean.equals("imagen", ignoreCase = true) ||
+            clean.equals("clip", ignoreCase = true) ||
+            clean.equals("canción", ignoreCase = true) ||
+            clean.equals("cancion", ignoreCase = true) ||
+            clean.equals("music", ignoreCase = true) ||
+            clean.equals("música", ignoreCase = true)
 
     suspend fun extractFrameForFreeze(
         context: Context,

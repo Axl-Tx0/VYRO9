@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,11 +27,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
@@ -37,11 +43,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,13 +62,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.remote.UserRoleInfo
+import com.example.media.MediaInspector
 import com.example.model.AspectRatioPreset
+import com.example.model.MediaType
 import com.example.model.VyroProject
 import com.example.ui.components.VyroGoldCrown
 import com.example.ui.components.VyroVEmblem
@@ -77,7 +89,7 @@ import java.util.Locale
 fun HomeDashboardScreen(
     projectsState: ProjectsUiState,
     userRole: UserRoleInfo = UserRoleInfo(),
-    onCreateProject: (String, AspectRatioPreset) -> Unit,
+    onCreateProject: (String, AspectRatioPreset, Pair<Uri, MediaType>?) -> Unit,
     onOpenProject: (VyroProject) -> Unit,
     onQuickEditVideo: () -> Unit,
     onOpenAi: () -> Unit,
@@ -329,9 +341,9 @@ fun HomeDashboardScreen(
     if (showNewProjectDialog) {
         NewProjectDialog(
             onDismiss = { showNewProjectDialog = false },
-            onConfirm = { name, ratio ->
+            onConfirm = { name, ratio, initialMedia ->
                 showNewProjectDialog = false
-                onCreateProject(name, ratio)
+                onCreateProject(name, ratio, initialMedia)
             }
         )
     }
@@ -547,11 +559,40 @@ fun EmptyProjectsCard(onCreateClick: () -> Unit) {
 @Composable
 fun NewProjectDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, AspectRatioPreset) -> Unit
+    onConfirm: (String, AspectRatioPreset, Pair<Uri, MediaType>?) -> Unit
 ) {
     val palette = LocalVyroPalette.current
-    var name by remember { mutableStateOf("Mi Edit VYRO9") }
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
     var selectedRatio by remember { mutableStateOf(AspectRatioPreset.RATIO_16_9) }
+    var pickedMedia by remember { mutableStateOf<Pair<Uri, MediaType>?>(null) }
+    var detectedTitlePreview by remember { mutableStateOf<String?>(null) }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedMedia = uri to MediaType.VIDEO
+        }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pickedMedia = uri to MediaType.AUDIO
+        }
+    }
+
+    LaunchedEffect(pickedMedia) {
+        val current = pickedMedia
+        if (current == null) {
+            detectedTitlePreview = null
+        } else {
+            val (title, _) = MediaInspector.peekMediaTitle(context, current.first, current.second)
+            detectedTitlePreview = title
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -560,14 +601,86 @@ fun NewProjectDialog(
             Text("Nuevo proyecto VYRO9", color = palette.textPrimary)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(80) },
-                    label = { Text("Nombre del proyecto") },
+                    label = { Text("Título del proyecto (opcional)") },
+                    placeholder = {
+                        Text(
+                            detectedTitlePreview?.let { "Auto: $it" }
+                                ?: "Se detectará de tu canción o video"
+                        )
+                    },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("new_project_title_input")
                 )
+                Text(
+                    text = "Si lo dejas vacío, el título se detecta automáticamente al elegir una canción o video.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        },
+                        modifier = Modifier.weight(1f).testTag("new_project_pick_video")
+                    ) {
+                        Icon(Icons.Filled.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.primaryBright)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Video", color = palette.textPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                        modifier = Modifier.weight(1f).testTag("new_project_pick_audio")
+                    ) {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.primaryBright)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Canción", color = palette.textPrimary, maxLines = 1)
+                    }
+                }
+
+                if (pickedMedia != null) {
+                    Surface(
+                        color = palette.primary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, palette.primaryBright.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Detectado: ${detectedTitlePreview ?: "Leyendo título..."}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.primaryBright,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { pickedMedia = null },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Quitar selección",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
                     text = "Relación de aspecto",
                     style = MaterialTheme.typography.labelLarge,
@@ -600,7 +713,10 @@ fun NewProjectDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name, selectedRatio) }) {
+            TextButton(onClick = {
+                val effectiveName = name.trim().ifBlank { detectedTitlePreview.orEmpty() }
+                onConfirm(effectiveName, selectedRatio, pickedMedia)
+            }) {
                 Text("Crear y editar", color = palette.primaryBright, fontWeight = FontWeight.Bold)
             }
         },

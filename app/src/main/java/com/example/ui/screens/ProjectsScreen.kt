@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.AspectRatioPreset
+import com.example.model.MediaType
 import com.example.model.VyroProject
 import com.example.ui.theme.LocalVyroPalette
 import com.example.ui.theme.LocalVyroStrings
@@ -49,7 +51,7 @@ import com.example.viewmodel.ProjectsUiState
 @Composable
 fun ProjectsScreen(
     projectsState: ProjectsUiState,
-    onCreateProject: (String, AspectRatioPreset) -> Unit,
+    onCreateProject: (String, AspectRatioPreset, Pair<Uri, MediaType>?) -> Unit,
     onOpenProject: (VyroProject) -> Unit,
     onRenameProject: (VyroProject, String) -> Unit,
     onDuplicateProject: (VyroProject) -> Unit,
@@ -200,9 +202,9 @@ fun ProjectsScreen(
     if (showNewDialog) {
         NewProjectDialog(
             onDismiss = { showNewDialog = false },
-            onConfirm = { name, ratio ->
+            onConfirm = { name, ratio, initialMedia ->
                 showNewDialog = false
-                onCreateProject(name, ratio)
+                onCreateProject(name, ratio, initialMedia)
             }
         )
     }

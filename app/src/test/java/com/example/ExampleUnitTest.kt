@@ -88,6 +88,22 @@ class ExampleUnitTest {
     assertFalse(GitHubUpdateService.isUpdateAvailable("v1.0", 10000, "1.0", 1, isGitHubSource = true))
     assertTrue(GitHubUpdateService.isUpdateAvailable("1.0", 2, "1.0", 1, isGitHubSource = false))
     assertFalse(GitHubUpdateService.isUpdateAvailable("1.0.0", 1, "1.0.0", 1, isGitHubSource = false))
+
+    assertEquals("VYRO9-v1.0.5.apk", GitHubUpdateService.buildBrandedApkFileName("1.0.5"))
+    assertEquals("VYRO9-v1.0.5.apk", GitHubUpdateService.buildBrandedApkFileName("v1.0.5"))
+    assertEquals("VYRO9-v1.0.5.apk", GitHubUpdateService.buildBrandedApkFileName("vyro9-v1.0.5"))
+    assertEquals("VYRO9.apk", GitHubUpdateService.buildBrandedApkFileName(""))
+
+    assertTrue(GitHubUpdateService.isDirectApkUrl("https://github.com/Axl-Tx0/VYRO9/releases/download/v1.0.5/VYRO9-v1.0.5.apk"))
+    assertFalse(GitHubUpdateService.isDirectApkUrl("https://github.com/Axl-Tx0/VYRO9/releases/latest"))
+
+    val preferred = GitHubUpdateService.selectPreferredApkUrl(
+      listOf(
+        "app-debug.apk" to "https://github.com/Axl-Tx0/VYRO9/releases/download/v1.0.5/app-debug.apk",
+        "VYRO9-v1.0.5.apk" to "https://github.com/Axl-Tx0/VYRO9/releases/download/v1.0.5/VYRO9-v1.0.5.apk"
+      )
+    )
+    assertEquals("https://github.com/Axl-Tx0/VYRO9/releases/download/v1.0.5/VYRO9-v1.0.5.apk", preferred)
   }
 
   @Test
@@ -224,5 +240,64 @@ class ExampleUnitTest {
     assertEquals(0x00000000L, tc!!.bgColorHex)
     assertEquals(0f, tc.letterSpacingSp, 0.001f)
     assertFalse(tc.uppercase)
+  }
+
+  @Test
+  fun autoTitleDetection_extractsSongAndVideoTitlesAndCleansFilenames() {
+    val (songWithMeta, songExplicit) = com.example.media.MediaInspector.resolveAutoTitle(
+      metaTitle = "Midnight City",
+      metaArtist = "M83",
+      rawDisplayName = "track_04.mp3",
+      mediaType = MediaType.AUDIO,
+      fallbackName = "Canción"
+    )
+    assertEquals("Midnight City — M83", songWithMeta)
+    assertTrue(songExplicit)
+
+    val (songFromFile, fileExplicit) = com.example.media.MediaInspector.resolveAutoTitle(
+      metaTitle = "<unknown>",
+      metaArtist = "<unknown>",
+      rawDisplayName = "Mi_Cancion_Favorita.m4a",
+      mediaType = MediaType.AUDIO,
+      fallbackName = "Canción"
+    )
+    assertEquals("Mi Cancion Favorita", songFromFile)
+    assertTrue(fileExplicit)
+
+    val (videoFromFile, videoExplicit) = com.example.media.MediaInspector.resolveAutoTitle(
+      metaTitle = null,
+      metaArtist = null,
+      rawDisplayName = "Vacaciones_Playa_4K.mp4",
+      mediaType = MediaType.VIDEO,
+      fallbackName = "Video"
+    )
+    assertEquals("Vacaciones Playa 4K", videoFromFile)
+    assertTrue(videoExplicit)
+
+    val (numericFallback, numericExplicit) = com.example.media.MediaInspector.resolveAutoTitle(
+      metaTitle = null,
+      metaArtist = null,
+      rawDisplayName = "1000048291.mp4",
+      mediaType = MediaType.VIDEO,
+      fallbackName = "Video"
+    )
+    assertEquals("Video", numericFallback)
+    assertFalse(numericExplicit)
+
+    assertTrue(VyroProject.isPlaceholderTitle("Nuevo proyecto"))
+    assertFalse(VyroProject.isPlaceholderTitle("Midnight City — M83"))
+
+    val proj = VyroProject(
+      name = "Nuevo proyecto",
+      isAutoTitle = true,
+      tracks = listOf(
+        TimelineTrack(
+          name = "Audio 1",
+          type = TrackType.AUDIO,
+          clips = listOf(TimelineClip(name = "Starboy — The Weeknd", mediaType = MediaType.AUDIO))
+        )
+      )
+    )
+    assertEquals("Starboy — The Weeknd", proj.detectedMediaTitle)
   }
 }

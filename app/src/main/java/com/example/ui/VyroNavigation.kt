@@ -1,8 +1,6 @@
 package com.example.ui
 
 import android.app.Application
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -76,6 +74,7 @@ import com.example.data.firebase.signOutUser
 import com.example.data.local.ProjectRepository
 import com.example.data.local.VyroPreferences
 import com.example.data.remote.AppReleaseInfo
+import com.example.data.remote.AppUpdateDownloader
 import com.example.data.remote.GitHubUpdateService
 import com.example.media.VideoExportEngine
 import com.example.media.VyroArchiveManager
@@ -338,8 +337,8 @@ private fun VyroStudioShell(
                             HubTab.HOME -> HomeDashboardScreen(
                                 projectsState = projectsState,
                                 userRole = userRole,
-                                onCreateProject = { name, ratio ->
-                                    viewModel.createNewProject(name, ratio)
+                                onCreateProject = { name, ratio, initialMedia ->
+                                    viewModel.createNewProject(name, ratio, initialMedia)
                                     currentRoute = VyroRoute.Editor
                                 },
                                 onOpenProject = { proj ->
@@ -414,8 +413,8 @@ private fun VyroStudioShell(
 
                             HubTab.PROJECTS -> ProjectsScreen(
                                 projectsState = projectsState,
-                                onCreateProject = { name, ratio ->
-                                    viewModel.createNewProject(name, ratio)
+                                onCreateProject = { name, ratio, initialMedia ->
+                                    viewModel.createNewProject(name, ratio, initialMedia)
                                     currentRoute = VyroRoute.Editor
                                 },
                                 onOpenProject = { proj ->
@@ -514,13 +513,7 @@ private fun VyroStudioShell(
                 release = prompt,
                 isAdmin = userRole.isAdmin,
                 onDownload = {
-                    val url = prompt.downloadUrl.takeIf { GitHubUpdateService.isTrustedGitHubUrl(it) }
-                        ?: "https://github.com/${prompt.githubRepo}/releases/latest"
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    }.onFailure {
-                        Toast.makeText(context, "No se pudo abrir el enlace de actualización", Toast.LENGTH_SHORT).show()
-                    }
+                    AppUpdateDownloader.downloadOrOpenRelease(context, prompt)
                 },
                 onDismiss = { viewModel.dismissUpdatePrompt() }
             )
@@ -593,6 +586,12 @@ private fun AppUpdateDialog(
                     text = "Instalada: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})  →  Nueva: v${release.latestVersionName} (Build ${release.latestVersionCode})",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary
+                )
+                Text(
+                    text = "Archivo a instalar: ${GitHubUpdateService.buildBrandedApkFileName(release.latestVersionName)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.primaryBright,
+                    fontWeight = FontWeight.SemiBold
                 )
                 Box(
                     modifier = Modifier

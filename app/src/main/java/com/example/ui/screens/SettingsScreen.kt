@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,6 +74,8 @@ import com.example.BuildConfig
 import com.example.data.firebase.ProMemberDoc
 import com.example.data.local.VyroUserSettings
 import com.example.data.remote.AppReleaseInfo
+import com.example.data.remote.AppUpdateDownloader
+import com.example.data.remote.GitHubUpdateService
 import com.example.data.remote.UpdateCheckState
 import com.example.data.remote.UserRoleInfo
 import com.example.media.MediaInspector
@@ -778,11 +778,12 @@ fun SettingsScreen(
                                                 }
                                             }
                                             if (latestGitHubRelease != null) {
+                                                val brandedApkName = GitHubUpdateService.buildBrandedApkFileName(latestGitHubRelease.latestVersionName)
                                                 Text(
                                                     text = if (latestGitHubRelease.hasApkAsset) {
-                                                        "✓ APK listo para descarga directa (${latestGitHubRelease.downloadUrl.substringAfterLast('/')})"
+                                                        "✓ APK listo para descarga directa: $brandedApkName"
                                                     } else {
-                                                        "Release detectado en GitHub Releases"
+                                                        "Release detectado en GitHub Releases (v${latestGitHubRelease.latestVersionName})"
                                                     },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = palette.success
@@ -1119,6 +1120,11 @@ fun SettingsScreen(
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                     Text(
+                                                        text = "Archivo: ${GitHubUpdateService.buildBrandedApkFileName(updateState.release.latestVersionName)} • Build #${updateState.release.latestVersionCode}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = palette.textSecondary
+                                                    )
+                                                    Text(
                                                         text = updateState.release.releaseNotes,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = palette.textPrimary
@@ -1132,10 +1138,7 @@ fun SettingsScreen(
                                                     }
                                                     Button(
                                                         onClick = {
-                                                            runCatching {
-                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateState.release.downloadUrl))
-                                                                context.startActivity(intent)
-                                                            }
+                                                            AppUpdateDownloader.downloadOrOpenRelease(context, updateState.release)
                                                         },
                                                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary),
                                                         modifier = Modifier.fillMaxWidth()

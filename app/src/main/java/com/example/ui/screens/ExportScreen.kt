@@ -91,17 +91,28 @@ fun ExportScreen(
 
     BackHandler(onBack = onBack)
 
-    var fileName by remember(project.id) { mutableStateOf(project.name) }
+    val autoExportTitle = remember(project.id, project.name, project.tracks) {
+        project.detectedMediaTitle
+            ?: project.name.takeIf { !VyroProject.isPlaceholderTitle(it) }
+            ?: "VYRO9_Export"
+    }
+    var fileName by remember(project.id) {
+        mutableStateOf(
+            if (project.isAutoTitle || VyroProject.isPlaceholderTitle(project.name)) "" else project.name
+        )
+    }
     var resolution by remember(project.id) { mutableStateOf(project.resolution) }
     var fps by remember(project.id) { mutableStateOf(project.fps) }
     var quality by remember { mutableStateOf(ExportQuality.HIGH) }
     var format by remember { mutableStateOf(ExportFormat.MP4_H264) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
 
+    val resolvedExportName = fileName.trim().ifBlank { autoExportTitle }
+
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        onStartExport(fileName, resolution, fps, quality, format)
+        onStartExport(resolvedExportName, resolution, fps, quality, format)
     }
 
     val (wPx, hPx) = resolution.dimensionsFor(project.aspectRatio)
@@ -227,10 +238,11 @@ fun ExportScreen(
                 // Filename
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(strings.fileNameLabel, style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
+                        Text("${strings.fileNameLabel} (opcional)", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
                         OutlinedTextField(
                             value = fileName,
                             onValueChange = { fileName = it.take(64) },
+                            placeholder = { Text("Auto: $autoExportTitle") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -418,7 +430,7 @@ fun ExportScreen(
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                         notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     } else {
-                                        onStartExport(fileName, resolution, fps, quality, format)
+                                        onStartExport(resolvedExportName, resolution, fps, quality, format)
                                     }
                                 },
                                 shape = RoundedCornerShape(16.dp),

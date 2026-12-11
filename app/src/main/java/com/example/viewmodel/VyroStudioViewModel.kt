@@ -109,7 +109,7 @@ class VyroStudioViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ProjectsUiState.Loading)
 
-    private val _activeProject = MutableStateFlow(VyroProject(userId = currentUserId))
+    private val _activeProject = MutableStateFlow(VyroProject(userId = currentUserId, isAutoTitle = true))
     val activeProject: StateFlow<VyroProject> = _activeProject.asStateFlow()
 
     private val _selectedTrackId = MutableStateFlow<String?>("track_v1")
@@ -249,20 +249,34 @@ class VyroStudioViewModel(
     }
 
     fun createNewProject(
-        name: String = "Proyecto VYRO9",
-        aspectRatio: AspectRatioPreset = AspectRatioPreset.RATIO_16_9
+        name: String = "",
+        aspectRatio: AspectRatioPreset = AspectRatioPreset.RATIO_16_9,
+        initialMedia: Pair<Uri, MediaType>? = null
     ): VyroProject {
         val currentSettings = settings.value
+        val trimmed = name.trim().take(100)
+        val isAuto = trimmed.isBlank() || VyroProject.isPlaceholderTitle(trimmed)
+        val resolvedName = if (trimmed.isBlank()) "Nuevo proyecto" else trimmed
         val fresh = VyroProject(
             userId = currentUserId,
-            name = name.trim().ifBlank { "Proyecto VYRO9" },
+            name = resolvedName,
             aspectRatio = aspectRatio,
             resolution = currentSettings.defaultResolution,
             fps = currentSettings.defaultFps,
-            autoSaveEnabled = currentSettings.autoSaveEnabled
+            autoSaveEnabled = currentSettings.autoSaveEnabled,
+            isAutoTitle = isAuto
         )
         loadProjectIntoEditor(fresh)
         saveCurrentProject(silent = true)
+        if (initialMedia != null) {
+            val (uri, mediaType) = initialMedia
+            when (mediaType) {
+                MediaType.AUDIO -> importAudioMedia(uri)
+                MediaType.IMAGE -> importVisualMedia(uri, isImage = true)
+                MediaType.VIDEO -> importVisualMedia(uri, isImage = false)
+                else -> Unit
+            }
+        }
         return fresh
     }
 
@@ -286,7 +300,7 @@ class VyroStudioViewModel(
     fun renameProject(project: VyroProject, newName: String) {
         val cleaned = newName.trim().ifBlank { return }.take(100)
         viewModelScope.launch {
-            val updated = project.copy(name = cleaned)
+            val updated = project.copy(name = cleaned, isAutoTitle = false)
             if (_activeProject.value.id == project.id) {
                 _activeProject.value = updated
             }
@@ -316,7 +330,7 @@ class VyroStudioViewModel(
         viewModelScope.launch {
             repository.deleteProject(projectId)
             if (_activeProject.value.id == projectId) {
-                _activeProject.value = VyroProject(userId = currentUserId)
+                _activeProject.value = VyroProject(userId = currentUserId, isAutoTitle = true)
             }
             val currentList = (projectsState.value as? ProjectsUiState.Success)?.projects.orEmpty()
                 .filterNot { it.id == projectId }
@@ -438,7 +452,7 @@ class VyroStudioViewModel(
     fun updateProjectName(name: String) {
         val cleaned = name.trim().take(100)
         if (cleaned.isNotBlank()) {
-            commitMutation { it.copy(name = cleaned) }
+            commitMutation { it.copy(name = cleaned, isAutoTitle = false) }
         }
     }
 
@@ -457,6 +471,7 @@ class VyroStudioViewModel(
         viewModelScope.launch {
             _isMediaBusy.value = true
             try {
+                var autoTitleApplied: String? = null
                 uris.forEach { uri ->
                     val mime = app.contentResolver.getType(uri).orEmpty()
                     val isImage = mime.startsWith("image/")
@@ -465,9 +480,9 @@ class VyroStudioViewModel(
                         context = app,
                         sourceUri = uri,
                         mediaType = mediaType,
-                        fallbackName = if (isImage) "Foto" else "Clip"
+                        fallbackName = if (isImage) "Foto" else "Video"
                     )
-                    insertClipOnTrack(
+                    val applied = insertClipOnTrack(
                         trackType = TrackType.VIDEO,
                         clip = TimelineClip(
                             name = inspected.displayName.take(48),
@@ -480,10 +495,16 @@ class VyroStudioViewModel(
                             waveformSamples = inspected.waveformSamples,
                             beatMarkersMs = inspected.beatMarkersMs,
                             thumbnailPath = inspected.thumbnailPath
-                        )
+                        ),
+                        detectedTitleCandidate = if (!isImage && inspected.hasExplicitTitle) inspected.displayName else null
                     )
+                    if (applied != null) autoTitleApplied = applied
                 }
-                _statusBanner.value = "${uris.size} archivo(s) listos para que la IA los edite"
+                _statusBanner.value = if (autoTitleApplied != null) {
+                    "${uris.size} archivo(s) listos • Título detectado: $autoTitleApplied"
+                } else {
+                    "${uris.size} archivo(s) listos para que la IA los edite"
+                }
             } finally {
                 _isMediaBusy.value = false
             }
@@ -514,7 +535,7 @@ class VyroStudioViewModel(
                     mediaType = mediaType,
                     fallbackName = if (isImage) "Imagen" else "Video"
                 )
-                insertClipOnTrack(
+                val appliedTitle = insertClipOnTrack(
                     trackType = targetTrackType,
                     clip = TimelineClip(
                         name = inspected.displayName.take(48),
@@ -527,9 +548,14 @@ class VyroStudioViewModel(
                         waveformSamples = inspected.waveformSamples,
                         beatMarkersMs = inspected.beatMarkersMs,
                         thumbnailPath = inspected.thumbnailPath
-                    )
+                    ),
+                    detectedTitleCandidate = if (!isImage && inspected.hasExplicitTitle) inspected.displayName else null
                 )
-                _statusBanner.value = "${inspected.displayName} importado a la línea de tiempo"
+                _statusBanner.value = if (appliedTitle != null) {
+                    "${inspected.displayName} importado • Título: $appliedTitle"
+                } else {
+                    "${inspected.displayName} importado a la línea de tiempo"
+                }
             } finally {
                 _isMediaBusy.value = false
             }
@@ -544,9 +570,9 @@ class VyroStudioViewModel(
                     context = app,
                     sourceUri = uri,
                     mediaType = MediaType.AUDIO,
-                    fallbackName = "Audio"
+                    fallbackName = "Canción"
                 )
-                insertClipOnTrack(
+                val appliedTitle = insertClipOnTrack(
                     trackType = TrackType.AUDIO,
                     clip = TimelineClip(
                         name = inspected.displayName.take(48),
@@ -558,10 +584,16 @@ class VyroStudioViewModel(
                         sourceDurationMs = inspected.durationMs,
                         waveformSamples = inspected.waveformSamples,
                         beatMarkersMs = inspected.beatMarkersMs
-                    )
+                    ),
+                    detectedTitleCandidate = if (inspected.hasExplicitTitle) inspected.displayName else null,
+                    preferOverAutoVideoTitle = true
                 )
                 commitMutation { it.copy(beatBpm = inspected.estimatedBpm) }
-                _statusBanner.value = "Audio importado (${inspected.estimatedBpm} BPM detectado)"
+                _statusBanner.value = if (appliedTitle != null) {
+                    "Canción importada • Título detectado: $appliedTitle (${inspected.estimatedBpm} BPM)"
+                } else {
+                    "Audio importado (${inspected.estimatedBpm} BPM detectado)"
+                }
             } finally {
                 _isMediaBusy.value = false
             }
@@ -632,8 +664,11 @@ class VyroStudioViewModel(
     private fun insertClipOnTrack(
         trackType: TrackType,
         clip: TimelineClip,
-        useExplicitStartMs: Boolean = false
-    ) {
+        useExplicitStartMs: Boolean = false,
+        detectedTitleCandidate: String? = null,
+        preferOverAutoVideoTitle: Boolean = false
+    ): String? {
+        var appliedTitle: String? = null
         commitMutation { proj ->
             val tracks = proj.tracks.toMutableList()
             var targetIdx = tracks.indexOfFirst { it.type == trackType && !it.locked }
@@ -649,11 +684,29 @@ class VyroStudioViewModel(
             val track = tracks[targetIdx]
             val start = if (useExplicitStartMs) clip.startMs else (track.clips.maxOfOrNull { it.endMs } ?: 0L)
             val placed = clip.copy(startMs = start)
+
+            val candidate = detectedTitleCandidate?.trim()?.take(80)?.takeIf { it.isNotBlank() }
+            val hadNoNamedAudioYet = proj.tracks.none { t ->
+                t.type == TrackType.AUDIO && t.clips.any {
+                    it.mediaType == MediaType.AUDIO && !VyroProject.isGenericMediaLabel(it.name)
+                }
+            }
+            val autoTitle = candidate?.takeIf {
+                VyroProject.isPlaceholderTitle(proj.name) ||
+                    (proj.isAutoTitle && preferOverAutoVideoTitle && hadNoNamedAudioYet)
+            }
+
             tracks[targetIdx] = track.copy(clips = (track.clips + placed).sortedBy { it.startMs })
             _selectedTrackId.value = track.id
             _selectedClipId.value = placed.id
-            proj.copy(tracks = tracks)
+            if (autoTitle != null) {
+                appliedTitle = autoTitle
+                proj.copy(name = autoTitle, isAutoTitle = true, tracks = tracks)
+            } else {
+                proj.copy(tracks = tracks)
+            }
         }
+        return appliedTitle
     }
 
     // --- CLIP EDITING OPERATIONS ---

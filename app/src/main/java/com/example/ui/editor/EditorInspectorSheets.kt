@@ -839,7 +839,10 @@ private fun TextInspectorPanel(
     val palette = LocalVyroPalette.current
     val existing = selectedClip?.takeIf { it.mediaType == MediaType.TEXT }?.textConfig
 
-    var textValue by remember(selectedClip?.id) { mutableStateOf(existing?.text ?: "VYRO9 STUDIO") }
+    val detectedMediaTitle = viewModel.activeProject.value.detectedMediaTitle
+    val fallbackOverlayText = detectedMediaTitle ?: "VYRO9"
+
+    var textValue by remember(selectedClip?.id) { mutableStateOf(existing?.text ?: "") }
     var fontId by remember(selectedClip?.id) { mutableStateOf(existing?.fontFamilyId ?: "space_grotesk") }
     var fontSize by remember(selectedClip?.id) { mutableFloatStateOf(existing?.fontSizeSp ?: 28f) }
     var colorHex by remember(selectedClip?.id) { mutableLongStateOf(existing?.colorHex ?: 0xFFFFFFFF) }
@@ -853,7 +856,8 @@ private fun TextInspectorPanel(
     OutlinedTextField(
         value = textValue,
         onValueChange = { textValue = it.take(120) },
-        label = { Text("Título, subtítulo o texto personalizado") },
+        label = { Text("Título o texto (opcional)") },
+        placeholder = { Text("Auto: $fallbackOverlayText") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("text_overlay_input")
     )
@@ -997,7 +1001,7 @@ private fun TextInspectorPanel(
     }
 
     val builtConfig = TextStyleConfig(
-        text = textValue.ifBlank { "VYRO9" },
+        text = textValue.trim().ifBlank { fallbackOverlayText },
         fontFamilyId = fontId,
         fontSizeSp = fontSize,
         colorHex = colorHex,

@@ -102,7 +102,7 @@ class GitHubUpdateService {
                 val htmlUrl = json.optString("html_url", "https://github.com/$normalized/releases/latest")
                 val body = json.optString("body", "").ifBlank { "Actualización disponible en GitHub Releases." }
 
-                var apkUrl: String? = null
+                val apkCandidates = mutableListOf<Pair<String, String>>()
                 val assets = json.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -110,11 +110,11 @@ class GitHubUpdateService {
                         val name = asset.optString("name", "")
                         val dl = asset.optString("browser_download_url", "")
                         if (name.endsWith(".apk", ignoreCase = true) && isTrustedGitHubUrl(dl)) {
-                            apkUrl = dl
-                            break
+                            apkCandidates += name to dl
                         }
                     }
                 }
+                val apkUrl = selectPreferredApkUrl(apkCandidates)
 
                 val safeUrl = (apkUrl ?: htmlUrl).takeIf { isTrustedGitHubUrl(it) }
                     ?: "https://github.com/$normalized/releases/latest"
@@ -152,6 +152,37 @@ class GitHubUpdateService {
             val ownerOk = parts[0].matches(Regex("^[a-zA-Z0-9_.-]+$"))
             val repoOk = parts[1].matches(Regex("^[a-zA-Z0-9_.-]+$"))
             return if (ownerOk && repoOk) "${parts[0]}/${parts[1]}" else null
+        }
+
+        fun buildBrandedApkFileName(versionName: String): String {
+            val clean = versionName.trim()
+                .replace(Regex("^(?:vyro9[-_ ]*)?[vV]?(?=\\d)"), "")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "")
+                .trim('.')
+            return if (clean.isNotBlank() && clean.any(Char::isDigit)) {
+                "VYRO9-v$clean.apk"
+            } else {
+                "VYRO9.apk"
+            }
+        }
+
+        fun isDirectApkUrl(url: String): Boolean {
+            val withoutQuery = url.substringBefore('?').substringBefore('#').trim()
+            return withoutQuery.endsWith(".apk", ignoreCase = true)
+        }
+
+        fun selectPreferredApkUrl(assets: List<Pair<String, String>>): String? {
+            val trusted = assets.filter { (name, url) ->
+                name.endsWith(".apk", ignoreCase = true) && isTrustedGitHubUrl(url)
+            }
+            if (trusted.isEmpty()) return null
+            return trusted.firstOrNull { (name, _) ->
+                name.contains("vyro9", ignoreCase = true) && !name.contains("debug", ignoreCase = true)
+            }?.second
+                ?: trusted.firstOrNull { (name, _) ->
+                    !name.contains("debug", ignoreCase = true)
+                }?.second
+                ?: trusted.first().second
         }
 
         fun compareVersionNames(leftVersion: String, rightVersion: String): Int {

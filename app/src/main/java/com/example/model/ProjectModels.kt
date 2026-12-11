@@ -318,6 +318,7 @@ data class VyroProject(
     val beatBpm: Int = 128,
     val autoSaveEnabled: Boolean = true,
     val templateTag: String? = null,
+    val isAutoTitle: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -334,7 +335,44 @@ data class VyroProject(
             ?.firstOrNull { !it.thumbnailPath.isNullOrBlank() }
             ?.thumbnailPath
 
+    val detectedMediaTitle: String?
+        get() {
+            val audioTitle = tracks
+                .firstOrNull { it.type == TrackType.AUDIO }
+                ?.clips
+                ?.firstOrNull { it.mediaType == MediaType.AUDIO && it.name.isNotBlank() && !isGenericMediaLabel(it.name) }
+                ?.name
+            val videoTitle = tracks
+                .firstOrNull { it.type == TrackType.VIDEO }
+                ?.clips
+                ?.firstOrNull { it.mediaType == MediaType.VIDEO && it.name.isNotBlank() && !isGenericMediaLabel(it.name) }
+                ?.name
+            return audioTitle ?: videoTitle
+        }
+
     companion object {
+        fun isPlaceholderTitle(raw: String): Boolean {
+            val clean = raw.trim()
+            return clean.isBlank() ||
+                clean.equals("Nuevo proyecto", ignoreCase = true) ||
+                clean.equals("Proyecto VYRO9", ignoreCase = true) ||
+                clean.equals("Edición rápida", ignoreCase = true) ||
+                clean.equals("Mi Edit VYRO9", ignoreCase = true) ||
+                clean.equals("Sin título", ignoreCase = true)
+        }
+
+        fun isGenericMediaLabel(raw: String): Boolean {
+            val clean = raw.trim()
+            return clean.isBlank() ||
+                clean.equals("Video", ignoreCase = true) ||
+                clean.equals("Clip", ignoreCase = true) ||
+                clean.equals("Audio", ignoreCase = true) ||
+                clean.equals("Canción", ignoreCase = true) ||
+                clean.equals("Foto", ignoreCase = true) ||
+                clean.equals("Imagen", ignoreCase = true) ||
+                clean.equals("Escena Studio", ignoreCase = true)
+        }
+
         fun defaultTracks(): List<TimelineTrack> = listOf(
             TimelineTrack(id = "track_v1", name = "Video 1", type = TrackType.VIDEO, orderIndex = 0),
             TimelineTrack(id = "track_ov1", name = "Superposición", type = TrackType.OVERLAY, orderIndex = 1),
