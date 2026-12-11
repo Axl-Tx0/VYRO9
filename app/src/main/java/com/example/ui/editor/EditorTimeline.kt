@@ -88,6 +88,7 @@ fun MultitrackTimeline(
     onToggleTrackMuted: (String) -> Unit,
     onAddTrack: (TrackType) -> Unit = {},
     onAddMediaClicked: () -> Unit,
+    onQuickAddForTrack: (TrackType) -> Unit = { onAddMediaClicked() },
     modifier: Modifier = Modifier
 ) {
     val palette = LocalVyroPalette.current
@@ -356,7 +357,8 @@ fun MultitrackTimeline(
                                 onSelectClip = { clipId -> onSelectClip(track.id, clipId) },
                                 onMoveClip = onMoveClip,
                                 onTrimClipEdges = onTrimClipEdges,
-                                onAddMediaClicked = onAddMediaClicked
+                                onAddMediaClicked = onAddMediaClicked,
+                                onQuickAddTrack = { onQuickAddForTrack(track.type) }
                             )
                         }
                     }
@@ -409,7 +411,8 @@ private fun TrackLaneRow(
     onSelectClip: (String) -> Unit,
     onMoveClip: (String, Long) -> Unit,
     onTrimClipEdges: (String, Long, Long, Long) -> Unit,
-    onAddMediaClicked: () -> Unit
+    onAddMediaClicked: () -> Unit,
+    onQuickAddTrack: () -> Unit
 ) {
     val palette = LocalVyroPalette.current
     val density = LocalDensity.current
@@ -424,12 +427,31 @@ private fun TrackLaneRow(
         contentAlignment = Alignment.CenterStart
     ) {
         if (track.clips.isEmpty() && track.type != TrackType.VIDEO) {
-            Text(
-                text = track.name,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textMuted.copy(alpha = 0.6f),
-                modifier = Modifier.padding(start = 10.dp)
-            )
+            val hintLabel = when (track.type) {
+                TrackType.VIDEO -> "+ Añadir video"
+                TrackType.AUDIO -> "+ Añadir audio / canción"
+                TrackType.TEXT -> "+ Añadir texto"
+                TrackType.OVERLAY -> "+ Añadir imagen / sticker"
+                TrackType.EFFECT -> "+ Añadir efecto"
+            }
+            Row(
+                modifier = Modifier
+                    .padding(start = 10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surfaceElevated.copy(alpha = 0.72f))
+                    .border(0.75.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onQuickAddTrack)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = hintLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primaryBright,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         track.clips.forEach { clip ->

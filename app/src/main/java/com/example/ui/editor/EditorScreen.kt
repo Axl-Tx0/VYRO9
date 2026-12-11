@@ -3,11 +3,13 @@ package com.example.ui.editor
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MusicNote
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -53,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -117,6 +123,49 @@ fun EditorScreen(
         pendingRelinkClipId = null
         if (uri != null && cid != null) {
             viewModel.relinkClipMedia(cid, uri)
+        }
+    }
+
+    val quickVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris ->
+        uris.forEach { uri -> viewModel.importVisualMedia(uri, isImage = false, targetTrackType = TrackType.VIDEO) }
+    }
+
+    val quickImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        uris.forEach { uri -> viewModel.importVisualMedia(uri, isImage = true, targetTrackType = TrackType.VIDEO) }
+    }
+
+    val quickOverlayPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
+    ) { uris ->
+        uris.forEach { uri -> viewModel.importVisualMedia(uri, isImage = true, targetTrackType = TrackType.OVERLAY) }
+    }
+
+    val quickAudioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAudioMedia(uri)
+        }
+    }
+
+    val handleQuickAddForTrack: (TrackType) -> Unit = { trackType ->
+        when (trackType) {
+            TrackType.VIDEO -> quickVideoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+            )
+            TrackType.OVERLAY -> quickOverlayPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+            TrackType.AUDIO -> quickAudioPicker.launch(arrayOf("audio/*"))
+            TrackType.TEXT -> {
+                activeTab = EditorToolTab.TEXT
+                inspectorExpanded = true
+            }
+            TrackType.EFFECT -> showEffectsGallery = true
         }
     }
 
@@ -383,6 +432,44 @@ fun EditorScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(strings.importMedia)
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QuickAddMiniChip(
+                            icon = Icons.Filled.VideoFile,
+                            label = "Video",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                quickVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            }
+                        )
+                        QuickAddMiniChip(
+                            icon = Icons.Filled.Image,
+                            label = "Imagen",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                quickImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QuickAddMiniChip(
+                            icon = Icons.Filled.MusicNote,
+                            label = "Audio",
+                            modifier = Modifier.weight(1f),
+                            onClick = { quickAudioPicker.launch(arrayOf("audio/*")) }
+                        )
+                        QuickAddMiniChip(
+                            icon = Icons.Filled.TextFields,
+                            label = "Texto",
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeTab = EditorToolTab.TEXT }
+                        )
+                    }
                     EditorToolTab.entries.forEach { tab ->
                         val active = tab == activeTab
                         Row(
@@ -477,6 +564,7 @@ fun EditorScreen(
                 onToggleTrackMuted = { viewModel.toggleTrackMuted(it) },
                 onAddTrack = { trackType -> viewModel.addTrack(trackType) },
                 onAddMediaClicked = { showMediaImport = true },
+                onQuickAddForTrack = handleQuickAddForTrack,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.44f)
@@ -492,7 +580,7 @@ fun EditorScreen(
                 videoProxyEnabled = settings.videoProxyEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(if (inspectorExpanded) 0.28f else 0.42f)
+                    .weight(if (inspectorExpanded) 0.27f else 0.40f)
             )
 
             TransportControlsBar(
@@ -510,6 +598,23 @@ fun EditorScreen(
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
                 onZoomChange = { viewModel.setTimelineZoom(it) }
+            )
+
+            EditorQuickAddBar(
+                onAddVideo = {
+                    quickVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                },
+                onAddImage = {
+                    quickImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onAddAudio = {
+                    quickAudioPicker.launch(arrayOf("audio/*"))
+                },
+                onAddText = {
+                    activeTab = EditorToolTab.TEXT
+                    inspectorExpanded = true
+                },
+                onOpenMore = { showMediaImport = true }
             )
 
             AnimatedVisibility(visible = inspectorExpanded) {
@@ -580,9 +685,10 @@ fun EditorScreen(
                 onToggleTrackMuted = { viewModel.toggleTrackMuted(it) },
                 onAddTrack = { trackType -> viewModel.addTrack(trackType) },
                 onAddMediaClicked = { showMediaImport = true },
+                onQuickAddForTrack = handleQuickAddForTrack,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(if (inspectorExpanded) 0.36f else 0.58f)
+                    .weight(if (inspectorExpanded) 0.35f else 0.56f)
             )
 
             // Bottom 5-Tool Dock (Editar, Audio, Texto, Efectos, Capas)
@@ -796,4 +902,94 @@ private fun iconForToolTab(tab: EditorToolTab): ImageVector = when (tab) {
     EditorToolTab.TEXT -> Icons.Filled.TextFields
     EditorToolTab.EFFECTS -> Icons.Filled.AutoAwesome
     EditorToolTab.LAYERS -> Icons.Filled.Layers
+}
+
+@Composable
+private fun EditorQuickAddBar(
+    onAddVideo: () -> Unit,
+    onAddImage: () -> Unit,
+    onAddAudio: () -> Unit,
+    onAddText: () -> Unit,
+    onOpenMore: () -> Unit
+) {
+    val palette = LocalVyroPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.background)
+            .border(0.5.dp, palette.border.copy(alpha = 0.5f))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        QuickAddMiniChip(
+            icon = Icons.Filled.VideoFile,
+            label = "+ Video",
+            tag = "quick_add_video_button",
+            onClick = onAddVideo
+        )
+        QuickAddMiniChip(
+            icon = Icons.Filled.Image,
+            label = "+ Imagen",
+            tag = "quick_add_image_button",
+            onClick = onAddImage
+        )
+        QuickAddMiniChip(
+            icon = Icons.Filled.MusicNote,
+            label = "+ Audio",
+            tag = "quick_add_audio_button",
+            onClick = onAddAudio
+        )
+        QuickAddMiniChip(
+            icon = Icons.Filled.TextFields,
+            label = "+ Texto",
+            tag = "quick_add_text_button",
+            onClick = onAddText
+        )
+        QuickAddMiniChip(
+            icon = Icons.Filled.Add,
+            label = "Más",
+            tag = "quick_add_more_button",
+            onClick = onOpenMore
+        )
+    }
+}
+
+@Composable
+private fun QuickAddMiniChip(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    tag: String? = null,
+    onClick: () -> Unit
+) {
+    val palette = LocalVyroPalette.current
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surfaceElevated)
+            .border(1.dp, palette.primaryBright.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .let { if (tag != null) it.testTag(tag) else it },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = palette.primaryBright,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
 }
