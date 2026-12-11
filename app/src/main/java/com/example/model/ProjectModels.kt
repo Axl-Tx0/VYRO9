@@ -140,6 +140,8 @@ enum class EffectType(val label: String, val category: EffectCategory, val param
     SPIN_PULSE("Giro rítmico", EffectCategory.MOVEMENT, "Velocidad", "Ángulo"),
     MIRROR_FLIP("Espejo / Flip", EffectCategory.MOVEMENT, "Horizontal", "Vertical"),
     BOUNCE_DROP("Rebote Drop", EffectCategory.MOVEMENT, "Frecuencia", "Altura"),
+    HEARTBEAT("Latido", EffectCategory.MOVEMENT, "Ritmo", "Pulso"),
+    WHIP_PAN("Barrido rápido", EffectCategory.MOVEMENT, "Dirección", "Velocidad"),
     // Iluminación
     GLOW("Glow", EffectCategory.LIGHTING, "Radio", "Umbral"),
     FLASH("Flash", EffectCategory.LIGHTING, "Destello", "Caída"),
@@ -149,6 +151,9 @@ enum class EffectType(val label: String, val category: EffectCategory, val param
     NEON_EDGE("Borde Neón", EffectCategory.LIGHTING, "Grosor", "Brillo"),
     STROBE("Estrobo", EffectCategory.LIGHTING, "Frecuencia", "Contraste"),
     AURORA_GLOW("Aurora", EffectCategory.LIGHTING, "Matiz", "Flujo"),
+    PRISM_RAYS("Rayos prisma", EffectCategory.LIGHTING, "Ángulo", "Brillo"),
+    RAIN_OVERLAY("Lluvia cine", EffectCategory.LIGHTING, "Densidad", "Velocidad"),
+    SNOW_PARTICLES("Nieve suave", EffectCategory.LIGHTING, "Copos", "Brisa"),
     // Distorsión
     RGB_SPLIT("RGB Split", EffectCategory.DISTORTION, "Separación", "Ángulo"),
     GLITCH("Glitch", EffectCategory.DISTORTION, "Bloques", "Frecuencia"),
@@ -157,6 +162,8 @@ enum class EffectType(val label: String, val category: EffectCategory, val param
     VHS_TAPE("VHS Retro", EffectCategory.DISTORTION, "Líneas", "Ruido"),
     PIXELATE("Pixelado", EffectCategory.DISTORTION, "Bloque", "Mezcla"),
     MIRAGE_WAVE("Onda Espejismo", EffectCategory.DISTORTION, "Amplitud", "Velocidad"),
+    THERMAL("Mapa térmico", EffectCategory.DISTORTION, "Calor", "Contraste"),
+    SCANLINES_CRT("CRT Retro", EffectCategory.DISTORTION, "Rejilla", "Curvatura"),
     // Cinematográficos
     BLUR("Blur", EffectCategory.CINEMATIC, "Radio", "Suavizado"),
     FILM_GRAIN("Film Grain", EffectCategory.CINEMATIC, "Tamaño", "Contraste"),
@@ -165,7 +172,10 @@ enum class EffectType(val label: String, val category: EffectCategory, val param
     COLOR_GRADING("Color Grading", EffectCategory.CINEMATIC, "Saturación", "Temperatura"),
     SEPIA_NOIR("Noir / Sepia", EffectCategory.CINEMATIC, "Tono Sepia", "Contraste"),
     LETTERBOX_239("Cine 2.39:1", EffectCategory.CINEMATIC, "Apertura", "Contraste"),
-    NEGATIVE_INVERT("Negativo", EffectCategory.CINEMATIC, "Mezcla", "Brillo")
+    NEGATIVE_INVERT("Negativo", EffectCategory.CINEMATIC, "Mezcla", "Brillo"),
+    HALATION("Halación 35mm", EffectCategory.CINEMATIC, "Radio", "Calidez"),
+    DUOTONE("Duotono", EffectCategory.CINEMATIC, "Paleta", "Mezcla"),
+    OLD_FILM("Película antigua", EffectCategory.CINEMATIC, "Rayas", "Parpadeo")
 }
 
 @JsonClass(generateAdapter = true)
@@ -182,14 +192,24 @@ enum class TransitionType(val label: String) {
     NONE("Ninguna"),
     FADE_IN("Fade In"),
     FADE_OUT("Fade Out"),
+    CROSS_DISSOLVE("Cross Dissolve"),
+    BLUR_DISSOLVE("Disolver Blur"),
     ZOOM_IN("Zoom In"),
     ZOOM_OUT("Zoom Out"),
     MOTION_BLUR("Motion Blur"),
     FLASH("Flash"),
     GLITCH("Glitch"),
     SLIDE("Slide"),
+    SLIDE_LEFT("Slide Izquierda"),
+    SLIDE_RIGHT("Slide Derecha"),
+    SLIDE_UP("Slide Arriba"),
+    SLIDE_DOWN("Slide Abajo"),
+    WIPE_HORIZONTAL("Cortina Horizontal"),
+    WIPE_CIRCLE("Iris Circular"),
     SPIN("Spin"),
-    CROSS_DISSOLVE("Cross Dissolve")
+    ROTATE_ZOOM("Giro + Zoom"),
+    SHAKE_IMPACT("Impacto Shake"),
+    LIGHT_SWEEP("Barrido Luz")
 }
 
 enum class TextAnimationType(val label: String) {
@@ -219,7 +239,10 @@ data class TextStyleConfig(
     val outlineWidth: Float = 2f,
     val hasShadow: Boolean = true,
     val animIn: TextAnimationType = TextAnimationType.POP,
-    val animOut: TextAnimationType = TextAnimationType.FADE
+    val animOut: TextAnimationType = TextAnimationType.FADE,
+    val bgColorHex: Long = 0x00000000,
+    val letterSpacingSp: Float = 0f,
+    val uppercase: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)

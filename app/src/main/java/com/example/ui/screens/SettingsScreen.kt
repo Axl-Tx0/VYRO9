@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +35,8 @@ import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,9 +96,11 @@ private enum class SettingsSubPage(val title: String) {
     STORAGE("Administrar almacenamiento"),
     CLOUD_BACKUP("Respaldar proyectos (Nube)"),
     ACCOUNT_PRO("Cuenta y Pro"),
+    ADMIN_RELEASE("Publicar nueva versión"),
     ABOUT("Acerca de VYRO9")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: VyroUserSettings,
@@ -102,6 +109,8 @@ fun SettingsScreen(
     proMembers: List<ProMemberDoc>,
     updateState: UpdateCheckState,
     remoteReleaseInfo: AppReleaseInfo?,
+    latestGitHubRelease: AppReleaseInfo?,
+    isPublishingRelease: Boolean,
     onBack: () -> Unit,
     onSelectTheme: (VyroThemeType) -> Unit,
     onSetLanguage: (String) -> Unit,
@@ -113,9 +122,9 @@ fun SettingsScreen(
     onSetCloudSync: (Boolean) -> Unit,
     onManualBackup: () -> Unit,
     onClearCache: () -> Unit,
-    onSetCustomVersion: (String) -> Unit,
     onSetGithubRepo: (String) -> Unit,
     onCheckUpdates: (String) -> Unit,
+    onRefreshGitHubBuild: () -> Unit,
     onPublishAdminRelease: (String, Int, String, String, String, Boolean) -> Unit,
     onGrantPro: (String) -> Unit,
     onRevokePro: (String) -> Unit,
@@ -135,31 +144,40 @@ fun SettingsScreen(
     }
 
     var cacheMb by remember { mutableStateOf(MediaInspector.calculateCacheSizeMb(context)) }
-    var customVersionInput by remember(settings.customVersionLabel) {
-        mutableStateOf(settings.customVersionLabel)
-    }
     var githubRepoInput by remember(settings.githubRepo) {
         mutableStateOf(settings.githubRepo)
     }
     var newProEmailInput by remember { mutableStateOf("") }
 
-    var adminVersionName by remember(remoteReleaseInfo, settings.customVersionLabel) {
-        mutableStateOf(remoteReleaseInfo?.latestVersionName ?: settings.customVersionLabel)
+    var adminVersionName by remember(remoteReleaseInfo, latestGitHubRelease) {
+        mutableStateOf(
+            latestGitHubRelease?.latestVersionName
+                ?: remoteReleaseInfo?.latestVersionName
+                ?: BuildConfig.VERSION_NAME
+        )
     }
-    var adminVersionCodeText by remember(remoteReleaseInfo) {
-        mutableStateOf((remoteReleaseInfo?.latestVersionCode ?: BuildConfig.VERSION_CODE).toString())
+    var adminVersionCodeText by remember(remoteReleaseInfo, latestGitHubRelease) {
+        mutableStateOf(
+            (latestGitHubRelease?.latestVersionCode
+                ?: remoteReleaseInfo?.latestVersionCode
+                ?: (BuildConfig.VERSION_CODE + 1)).toString()
+        )
     }
     var adminRepoInput by remember(remoteReleaseInfo, settings.githubRepo) {
         mutableStateOf(remoteReleaseInfo?.githubRepo ?: settings.githubRepo)
     }
-    var adminDownloadUrl by remember(remoteReleaseInfo, settings.githubRepo) {
+    var adminDownloadUrl by remember(remoteReleaseInfo, latestGitHubRelease, settings.githubRepo) {
         mutableStateOf(
-            remoteReleaseInfo?.downloadUrl
+            latestGitHubRelease?.downloadUrl
+                ?: remoteReleaseInfo?.downloadUrl
                 ?: "https://github.com/${settings.githubRepo}/releases/latest"
         )
     }
     var adminNotes by remember(remoteReleaseInfo) {
-        mutableStateOf(remoteReleaseInfo?.releaseNotes ?: "Actualización de VYRO9 Studio disponible en GitHub.")
+        mutableStateOf(
+            remoteReleaseInfo?.releaseNotes
+                ?: "• Mejoras de rendimiento y estabilidad\n• Nuevas optimizaciones en VYRO9 Studio"
+        )
     }
     var adminForceUpdate by remember(remoteReleaseInfo) {
         mutableStateOf(remoteReleaseInfo?.forceUpdate ?: false)
@@ -278,10 +296,20 @@ fun SettingsScreen(
                                 tag = "settings_row_account_pro",
                                 onClick = { activeSubPage = SettingsSubPage.ACCOUNT_PRO }
                             )
+                            if (userRole.isAdmin) {
+                                SettingsMenuRow(
+                                    icon = Icons.Filled.RocketLaunch,
+                                    title = "Publicar nueva versión (Admin)",
+                                    trailingBadge = remoteReleaseInfo?.let { "v${it.latestVersionName}" } ?: "Admin",
+                                    isGoldAccent = true,
+                                    tag = "settings_row_admin_release",
+                                    onClick = { activeSubPage = SettingsSubPage.ADMIN_RELEASE }
+                                )
+                            }
                             SettingsMenuRow(
                                 icon = Icons.Filled.Info,
                                 title = strings.settingsAbout,
-                                trailingBadge = "v${settings.customVersionLabel}",
+                                trailingBadge = "v${BuildConfig.VERSION_NAME}",
                                 showDivider = false,
                                 tag = "settings_row_about",
                                 onClick = { activeSubPage = SettingsSubPage.ABOUT }
@@ -690,6 +718,308 @@ fun SettingsScreen(
                             }
                         }
 
+                        SettingsSubPage.ADMIN_RELEASE -> {
+                            item {
+                                SettingsSectionCard(
+                                    icon = Icons.Filled.SystemUpdate,
+                                    title = "Estado en la nube y GitHub Actions"
+                                ) {
+                                    Text(
+                                        text = "Tu APK instalado: v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textSecondary
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    val cloudText = remoteReleaseInfo?.let {
+                                        val mode = if (it.forceUpdate) "OBLIGATORIA" else "Opcional"
+                                        "Publicado para usuarios: v${it.latestVersionName} (Build #${it.latestVersionCode}) • $mode"
+                                    } ?: "Aún no has publicado ninguna versión desde el panel Admin."
+                                    Text(
+                                        text = cloudText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.primaryBright,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        color = palette.surfaceCard,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = latestGitHubRelease?.let {
+                                                        "Último Push en GitHub: v${it.latestVersionName} (Build #${it.latestVersionCode})"
+                                                    } ?: "Toca refrescar tras hacer Push en GitHub",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = palette.textPrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = onRefreshGitHubBuild,
+                                                    modifier = Modifier.size(36.dp).testTag("admin_refresh_github_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Refresh,
+                                                        contentDescription = "Refrescar GitHub",
+                                                        tint = palette.primaryBright
+                                                    )
+                                                }
+                                            }
+                                            if (latestGitHubRelease != null) {
+                                                Text(
+                                                    text = if (latestGitHubRelease.hasApkAsset) {
+                                                        "✓ APK listo para descarga directa (${latestGitHubRelease.downloadUrl.substringAfterLast('/')})"
+                                                    } else {
+                                                        "Release detectado en GitHub Releases"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.success
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        adminVersionName = latestGitHubRelease.latestVersionName
+                                                        adminVersionCodeText = latestGitHubRelease.latestVersionCode.toString()
+                                                        adminRepoInput = latestGitHubRelease.githubRepo
+                                                        adminDownloadUrl = latestGitHubRelease.downloadUrl
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth().testTag("admin_autofill_github_button")
+                                                ) {
+                                                    Text("Cargar datos del último Push", color = palette.primaryBright)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                SettingsSectionCard(
+                                    icon = Icons.Filled.RocketLaunch,
+                                    title = "Publicar nueva versión"
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = adminVersionName,
+                                            onValueChange = { adminVersionName = it.take(32) },
+                                            label = { Text("Versión (ej. 1.0.5)") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f).testTag("admin_version_name_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = adminVersionCodeText,
+                                            onValueChange = { adminVersionCodeText = it.filter(Char::isDigit).take(6) },
+                                            label = { Text("Build #") },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = Modifier.width(108.dp).testTag("admin_version_code_input")
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = adminRepoInput,
+                                        onValueChange = {
+                                            adminRepoInput = it.take(120)
+                                            if (!adminDownloadUrl.contains(it)) {
+                                                adminDownloadUrl = "https://github.com/$it/releases/latest"
+                                            }
+                                        },
+                                        label = { Text("Repositorio GitHub (usuario/repo)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = adminDownloadUrl,
+                                        onValueChange = { adminDownloadUrl = it.take(300) },
+                                        label = { Text("URL de descarga (.apk o Release)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = "Plantillas rápidas de descripción:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textSecondary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                adminNotes = "• Mejoras de rendimiento y fluidez en el editor\n• Corrección de errores generales"
+                                            },
+                                            label = { Text("Mejoras generales") }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                adminNotes = "• Nuevas funciones de IA Creativa y efectos\n• Exportación optimizada en HD/4K"
+                                            },
+                                            label = { Text("Nuevas funciones") }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                adminNotes = "• Actualización importante de seguridad y sincronización\n• Recomendada para todos los usuarios"
+                                            },
+                                            label = { Text("Parche crítico") }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = adminNotes,
+                                        onValueChange = { adminNotes = it.take(900) },
+                                        label = { Text("Descripción para los usuarios") },
+                                        minLines = 3,
+                                        maxLines = 5,
+                                        modifier = Modifier.fillMaxWidth().testTag("admin_release_notes_input")
+                                    )
+
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        text = "Tipo de actualización",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.textPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            color = if (!adminForceUpdate) palette.primary.copy(alpha = 0.18f) else palette.surfaceCard,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = if (!adminForceUpdate) 1.5.dp else 1.dp,
+                                                    color = if (!adminForceUpdate) palette.primaryBright else palette.border,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { adminForceUpdate = false }
+                                                .testTag("admin_mode_optional")
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Text(
+                                                    text = "Opcional",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = if (!adminForceUpdate) palette.primaryBright else palette.textPrimary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "Pueden tocar 'Más tarde'",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            color = if (adminForceUpdate) palette.error.copy(alpha = 0.18f) else palette.surfaceCard,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = if (adminForceUpdate) 1.5.dp else 1.dp,
+                                                    color = if (adminForceUpdate) palette.error else palette.border,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { adminForceUpdate = true }
+                                                .testTag("admin_mode_mandatory")
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Text(
+                                                    text = "Obligatoria",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = if (adminForceUpdate) palette.error else palette.textPrimary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "Bloquea hasta actualizar",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(14.dp))
+                                    Button(
+                                        onClick = {
+                                            val codeInt = adminVersionCodeText.toIntOrNull() ?: (BuildConfig.VERSION_CODE + 1)
+                                            onPublishAdminRelease(
+                                                adminVersionName,
+                                                codeInt,
+                                                adminRepoInput,
+                                                adminDownloadUrl,
+                                                adminNotes,
+                                                adminForceUpdate
+                                            )
+                                        },
+                                        enabled = !isPublishingRelease,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (adminForceUpdate) palette.error else palette.primary
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().testTag("admin_publish_release_button")
+                                    ) {
+                                        if (isPublishingRelease) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                color = palette.onPrimary,
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Publicando...")
+                                        } else {
+                                            Text(
+                                                text = if (adminForceUpdate) {
+                                                    "Publicar versión OBLIGATORIA"
+                                                } else {
+                                                    "Publicar versión OPCIONAL"
+                                                },
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                SettingsSectionCard(
+                                    icon = Icons.Filled.Info,
+                                    title = "Guía rápida: qué poner en cada campo"
+                                ) {
+                                    Text(
+                                        text = "1. Presiona Push en AI Studio para que GitHub compile el APK automáticamente.\n" +
+                                            "2. Toca el botón de refrescar arriba y pulsa 'Cargar datos del último Push' (llena Versión, Build # y URL .apk automáticamente).\n" +
+                                            "3. Escribe la descripción o elige una plantilla rápida.\n" +
+                                            "4. Elige Opcional u Obligatoria y pulsa Publicar.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
                         SettingsSubPage.ABOUT -> {
                             item {
                                 SettingsSectionCard(
@@ -697,7 +1027,7 @@ fun SettingsScreen(
                                     title = "Acerca de VYRO9"
                                 ) {
                                     Text(
-                                        text = "VYRO9 • Professional Video Editing Studio v${settings.customVersionLabel}",
+                                        text = "VYRO9 • Professional Video Editing Studio v${BuildConfig.VERSION_NAME}",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = palette.textPrimary,
                                         fontWeight = FontWeight.SemiBold
@@ -714,34 +1044,14 @@ fun SettingsScreen(
                             item {
                                 SettingsSectionCard(
                                     icon = Icons.Filled.SystemUpdate,
-                                    title = "Actualizaciones por GitHub y Versión"
+                                    title = "Actualizaciones por GitHub y Nube"
                                 ) {
                                     Text(
-                                        text = "Versión activa en app: v${settings.customVersionLabel} (Compilación ${BuildConfig.VERSION_CODE})",
+                                        text = "Versión instalada: v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = palette.primaryBright,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedTextField(
-                                            value = customVersionInput,
-                                            onValueChange = { customVersionInput = it.take(32) },
-                                            label = { Text("Definir versión") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f).testTag("custom_version_input")
-                                        )
-                                        OutlinedButton(
-                                            onClick = { onSetCustomVersion(customVersionInput) },
-                                            modifier = Modifier.height(52.dp)
-                                        ) {
-                                            Text("Aplicar", color = palette.primaryBright)
-                                        }
-                                    }
 
                                     Spacer(Modifier.height(8.dp))
                                     Row(
@@ -799,9 +1109,13 @@ fun SettingsScreen(
                                             ) {
                                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     Text(
-                                                        text = "Nueva versión disponible: v${updateState.release.latestVersionName}",
+                                                        text = if (updateState.release.forceUpdate) {
+                                                            "Actualización obligatoria: v${updateState.release.latestVersionName}"
+                                                        } else {
+                                                            "Nueva versión disponible: v${updateState.release.latestVersionName}"
+                                                        },
                                                         style = MaterialTheme.typography.titleMedium,
-                                                        color = palette.primaryBright,
+                                                        color = if (updateState.release.forceUpdate) palette.error else palette.primaryBright,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                     Text(
@@ -838,87 +1152,6 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = palette.textSecondary
                                             )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (userRole.isAdmin) {
-                                item {
-                                    SettingsSectionCard(
-                                        icon = Icons.Filled.AdminPanelSettings,
-                                        title = "Publicar Release Oficial (Admin)"
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedTextField(
-                                                value = adminVersionName,
-                                                onValueChange = { adminVersionName = it.take(32) },
-                                                label = { Text("Versión (ej. 1.2.0)") },
-                                                singleLine = true,
-                                                modifier = Modifier.weight(1f).testTag("admin_version_name_input")
-                                            )
-                                            OutlinedTextField(
-                                                value = adminVersionCodeText,
-                                                onValueChange = { adminVersionCodeText = it.filter(Char::isDigit).take(6) },
-                                                label = { Text("Build #") },
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                modifier = Modifier.width(108.dp).testTag("admin_version_code_input")
-                                            )
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        OutlinedTextField(
-                                            value = adminRepoInput,
-                                            onValueChange = {
-                                                adminRepoInput = it.take(120)
-                                                if (!adminDownloadUrl.contains(it)) {
-                                                    adminDownloadUrl = "https://github.com/$it/releases/latest"
-                                                }
-                                            },
-                                            label = { Text("Repositorio GitHub (usuario/repo)") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        OutlinedTextField(
-                                            value = adminDownloadUrl,
-                                            onValueChange = { adminDownloadUrl = it.take(300) },
-                                            label = { Text("URL Release GitHub") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        OutlinedTextField(
-                                            value = adminNotes,
-                                            onValueChange = { adminNotes = it.take(900) },
-                                            label = { Text("Notas de actualización") },
-                                            maxLines = 3,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        SettingsSwitchRow(
-                                            title = "Actualización prioritaria",
-                                            subtitle = "Destaca la nueva versión al verificar",
-                                            checked = adminForceUpdate,
-                                            onCheckedChange = { adminForceUpdate = it }
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        Button(
-                                            onClick = {
-                                                val codeInt = adminVersionCodeText.toIntOrNull() ?: BuildConfig.VERSION_CODE
-                                                onPublishAdminRelease(
-                                                    adminVersionName,
-                                                    codeInt,
-                                                    adminRepoInput,
-                                                    adminDownloadUrl,
-                                                    adminNotes,
-                                                    adminForceUpdate
-                                                )
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary),
-                                            modifier = Modifier.fillMaxWidth().testTag("admin_publish_release_button")
-                                        ) {
-                                            Text("Publicar versión desde la app")
                                         }
                                     }
                                 }
@@ -1104,5 +1337,6 @@ private fun subPageTitle(page: SettingsSubPage, strings: VyroStrings): String = 
     SettingsSubPage.STORAGE -> strings.settingsStorage
     SettingsSubPage.CLOUD_BACKUP -> strings.settingsCloud
     SettingsSubPage.ACCOUNT_PRO -> strings.settingsAccountPro
+    SettingsSubPage.ADMIN_RELEASE -> page.title
     SettingsSubPage.ABOUT -> strings.settingsAbout
 }

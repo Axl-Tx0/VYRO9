@@ -170,7 +170,7 @@ fun EffectsGalleryModal(
                             }
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Efectos",
+                                text = "Efectos (${filteredItems.size})",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = palette.textPrimary,
                                 fontWeight = FontWeight.SemiBold
@@ -248,7 +248,11 @@ fun EffectsGalleryModal(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filteredItems, key = { it.key }) { item ->
+                        items(
+                            items = filteredItems,
+                            key = { it.key },
+                            contentType = { item -> if (item is VisualFxItem.TransitionItem) "transition" else "effect" }
+                        ) { item ->
                             val isActive = when (item) {
                                 is VisualFxItem.EffectItem -> selectedClip?.effects?.any { it.type == item.effectType } == true
                                 is VisualFxItem.TransitionItem -> selectedClip?.transitionIn == item.transitionType && item.transitionType != TransitionType.NONE
@@ -361,6 +365,50 @@ private fun VisualEffectTile(
                         drawCircle(Color(0xFF78350F).copy(alpha = 0.55f), radius = w * 0.20f, center = Offset(cx, cy * 0.85f))
                         drawOval(Color(0xFF451A03).copy(alpha = 0.65f), topLeft = Offset(w * 0.28f, h * 0.52f), size = Size(w * 0.44f, h * 0.42f))
                     }
+                    "thermal" -> {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                listOf(Color(0xFF1D4ED8).copy(alpha = 0.7f), Color(0xFFC026D3).copy(alpha = 0.7f), Color(0xFFF97316).copy(alpha = 0.8f), Color(0xFFFACC15).copy(alpha = 0.8f))
+                            )
+                        )
+                        drawCircle(Color(0xFFFEF08A).copy(alpha = 0.8f), radius = w * 0.16f, center = Offset(cx, cy))
+                    }
+                    "rain" -> {
+                        for (i in 0 until 8) {
+                            val rx = w * (0.14f + i * 0.11f)
+                            val ry = h * (0.12f + (i % 3) * 0.16f)
+                            drawLine(Color(0xFFBAE6FD).copy(alpha = 0.8f), Offset(rx, ry), Offset(rx - w * 0.08f, ry + h * 0.28f), strokeWidth = 2.5f)
+                        }
+                    }
+                    "snow" -> {
+                        for (i in 0 until 10) {
+                            val sx = ((i * 29 + 11) % 80 + 10) / 100f * w
+                            val sy = ((i * 37 + 17) % 80 + 10) / 100f * h
+                            drawCircle(Color.White.copy(alpha = 0.85f), radius = if (i % 2 == 0) 4.5f else 2.8f, center = Offset(sx, sy))
+                        }
+                    }
+                    "prism" -> {
+                        drawLine(Color(0xFFF43F5E).copy(alpha = 0.75f), Offset(w * 0.1f, h * 0.8f), Offset(w * 0.75f, h * 0.15f), strokeWidth = 10f)
+                        drawLine(Color(0xFFFACC15).copy(alpha = 0.75f), Offset(w * 0.2f, h * 0.85f), Offset(w * 0.85f, h * 0.2f), strokeWidth = 10f)
+                        drawLine(Color(0xFF38BDF8).copy(alpha = 0.75f), Offset(w * 0.3f, h * 0.9f), Offset(w * 0.92f, h * 0.28f), strokeWidth = 10f)
+                    }
+                    "crt" -> {
+                        var y = h * 0.12f
+                        while (y < h * 0.9f) {
+                            drawLine(Color.Black.copy(alpha = 0.55f), Offset(0f, y), Offset(w, y), strokeWidth = 2.5f)
+                            y += 8f
+                        }
+                        drawCircle(Color(0xFF22D3EE).copy(alpha = 0.45f), radius = w * 0.18f, center = Offset(cx, cy))
+                    }
+                    "wipe" -> {
+                        drawRect(Color.Black.copy(alpha = 0.7f), topLeft = Offset.Zero, size = Size(w * 0.22f, h))
+                        drawRect(Color.Black.copy(alpha = 0.7f), topLeft = Offset(w * 0.78f, 0f), size = Size(w * 0.22f, h))
+                        drawCircle(Color.White.copy(alpha = 0.45f), radius = w * 0.18f, center = Offset(cx, cy))
+                    }
+                    "duotone" -> {
+                        drawCircle(Color(0xFF00E5FF).copy(alpha = 0.65f), radius = w * 0.24f, center = Offset(cx - w * 0.1f, cy))
+                        drawCircle(Color(0xFFEC4899).copy(alpha = 0.65f), radius = w * 0.24f, center = Offset(cx + w * 0.1f, cy))
+                    }
                     else -> {
                         drawCircle(
                             color = Color.White.copy(alpha = 0.22f),
@@ -411,7 +459,6 @@ private fun VisualEffectTile(
 }
 
 private fun buildVisualEffectsCatalog(): List<VisualFxItem> {
-    // Lead with the exact 9 featured items from Reference Screenshot 4
     val featured = listOf(
         VisualFxItem.EffectItem("fx_blur", "Desenfoque", Color(0xFF64748B), Color(0xFF1E293B), "blur", EffectType.BLUR),
         VisualFxItem.EffectItem("fx_zoom", "Zoom", Color(0xFF0EA5E9), Color(0xFF0F172A), "zoom", EffectType.ZOOM),
@@ -428,11 +475,23 @@ private fun buildVisualEffectsCatalog(): List<VisualFxItem> {
     val remainingEffects = EffectType.entries
         .filterNot { it in featuredTypes }
         .map { ef ->
-            val (c1, c2, style) = when (ef.category) {
-                EffectCategory.MOVEMENT -> Triple(Color(0xFF3B82F6), Color(0xFF1E3A8A), "zoom")
-                EffectCategory.LIGHTING -> Triple(Color(0xFFA855F7), Color(0xFF3B0764), "lux")
-                EffectCategory.DISTORTION -> Triple(Color(0xFFEC4899), Color(0xFF31102F), "glitch")
-                EffectCategory.CINEMATIC -> Triple(Color(0xFFF59E0B), Color(0xFF27272A), "vintage")
+            val (c1, c2, style) = when (ef) {
+                EffectType.THERMAL -> Triple(Color(0xFFF97316), Color(0xFF1D4ED8), "thermal")
+                EffectType.SCANLINES_CRT -> Triple(Color(0xFF06B6D4), Color(0xFF0F172A), "crt")
+                EffectType.RAIN_OVERLAY -> Triple(Color(0xFF38BDF8), Color(0xFF0F172A), "rain")
+                EffectType.SNOW_PARTICLES -> Triple(Color(0xFFCBD5E1), Color(0xFF1E293B), "snow")
+                EffectType.PRISM_RAYS -> Triple(Color(0xFFF43F5E), Color(0xFF1E1B4B), "prism")
+                EffectType.DUOTONE -> Triple(Color(0xFF06B6D4), Color(0xFF9D174D), "duotone")
+                EffectType.HALATION -> Triple(Color(0xFFFB7185), Color(0xFF450A0A), "flare")
+                EffectType.OLD_FILM -> Triple(Color(0xFFB45309), Color(0xFF1C1917), "vintage")
+                EffectType.HEARTBEAT -> Triple(Color(0xFFEF4444), Color(0xFF450A0A), "shake")
+                EffectType.WHIP_PAN -> Triple(Color(0xFF3B82F6), Color(0xFF0F172A), "blur")
+                else -> when (ef.category) {
+                    EffectCategory.MOVEMENT -> Triple(Color(0xFF3B82F6), Color(0xFF1E3A8A), "zoom")
+                    EffectCategory.LIGHTING -> Triple(Color(0xFFA855F7), Color(0xFF3B0764), "lux")
+                    EffectCategory.DISTORTION -> Triple(Color(0xFFEC4899), Color(0xFF31102F), "glitch")
+                    EffectCategory.CINEMATIC -> Triple(Color(0xFFF59E0B), Color(0xFF27272A), "vintage")
+                }
             }
             VisualFxItem.EffectItem("fx_${ef.name}", ef.label, c1, c2, style, ef)
         }
@@ -440,12 +499,20 @@ private fun buildVisualEffectsCatalog(): List<VisualFxItem> {
     val transitions = TransitionType.entries
         .filter { it != TransitionType.NONE }
         .map { tr ->
+            val style = when (tr) {
+                TransitionType.GLITCH -> "glitch"
+                TransitionType.WIPE_HORIZONTAL, TransitionType.WIPE_CIRCLE -> "wipe"
+                TransitionType.LIGHT_SWEEP, TransitionType.FLASH -> "flare"
+                TransitionType.BLUR_DISSOLVE, TransitionType.MOTION_BLUR -> "blur"
+                TransitionType.SHAKE_IMPACT -> "shake"
+                else -> "zoom"
+            }
             VisualFxItem.TransitionItem(
                 key = "tr_${tr.name}",
                 displayLabel = tr.label,
                 primaryColor = Color(0xFF8B5CF6),
                 secondaryColor = Color(0xFF1E1B4B),
-                styleTag = if (tr == TransitionType.GLITCH) "glitch" else "zoom",
+                styleTag = style,
                 transitionType = tr
             )
         }

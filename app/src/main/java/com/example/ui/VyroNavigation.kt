@@ -1,24 +1,38 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -29,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,25 +54,35 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.ai.CreativeAiService
 import com.example.data.firebase.authStateFlow
 import com.example.data.firebase.signOutUser
 import com.example.data.local.ProjectRepository
 import com.example.data.local.VyroPreferences
-import com.example.data.local.VyroProjectSerializer
+import com.example.data.remote.AppReleaseInfo
+import com.example.data.remote.GitHubUpdateService
 import com.example.media.VideoExportEngine
+import com.example.media.VyroArchiveManager
 import com.example.model.VyroProject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.components.VyroVEmblem
 import com.example.ui.editor.EditorScreen
 import com.example.ui.screens.AuthScreen
@@ -162,6 +187,9 @@ private fun VyroStudioShell(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val remoteReleaseInfo by viewModel.remoteReleaseInfo.collectAsStateWithLifecycle()
+    val latestGitHubRelease by viewModel.latestGitHubRelease.collectAsStateWithLifecycle()
+    val activeUpdatePrompt by viewModel.activeUpdatePrompt.collectAsStateWithLifecycle()
+    val isPublishingRelease by viewModel.isPublishingRelease.collectAsStateWithLifecycle()
     val isMediaBusy by viewModel.isMediaBusy.collectAsStateWithLifecycle()
     val userRole by viewModel.userRole.collectAsStateWithLifecycle()
     val proMembers by viewModel.proMembers.collectAsStateWithLifecycle()
@@ -176,37 +204,44 @@ private fun VyroStudioShell(
         }
     }
 
-    // SAF .vyro9 export launcher
+    val scope = rememberCoroutineScope()
+
+    // SAF .vyro9 portable bundle export launcher
     val vyroExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+        contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         val proj = pendingVyroExportProject
+        pendingVyroExportProject = null
         if (uri != null && proj != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(VyroProjectSerializer.toJson(proj).toByteArray(Charsets.UTF_8))
+            scope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        VyroArchiveManager.writeProjectBundle(proj, out).getOrThrow()
+                    } ?: error("No se pudo abrir destino")
                 }
-            }.onSuccess {
-                Toast.makeText(context, "Proyecto .vyro9 guardado", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                Toast.makeText(context, "No se pudo guardar .vyro9", Toast.LENGTH_SHORT).show()
+                withContext(Dispatchers.Main) {
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Proyecto .vyro9 portátil guardado", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "No se pudo guardar .vyro9", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
-        pendingVyroExportProject = null
     }
 
-    // SAF .vyro9 import launcher
+    // SAF .vyro9 import launcher (supports both ZIP bundles and legacy JSON)
     val vyroImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()
-            if (raw != null && viewModel.importProjectJson(raw)) {
-                currentRoute = VyroRoute.Editor
-            } else {
-                Toast.makeText(context, "Archivo .vyro9 inválido", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val ok = viewModel.importProjectArchive(context, uri)
+                if (ok) {
+                    currentRoute = VyroRoute.Editor
+                } else {
+                    Toast.makeText(context, "Archivo .vyro9 inválido", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -444,6 +479,8 @@ private fun VyroStudioShell(
                     proMembers = proMembers,
                     updateState = updateState,
                     remoteReleaseInfo = remoteReleaseInfo,
+                    latestGitHubRelease = latestGitHubRelease,
+                    isPublishingRelease = isPublishingRelease,
                     onBack = { currentRoute = VyroRoute.Hub },
                     onSelectTheme = { viewModel.setTheme(it) },
                     onSetLanguage = { viewModel.setLanguage(it) },
@@ -455,9 +492,9 @@ private fun VyroStudioShell(
                     onSetCloudSync = { viewModel.setCloudSyncEnabled(it) },
                     onManualBackup = { viewModel.triggerManualCloudBackup() },
                     onClearCache = { viewModel.clearCache() },
-                    onSetCustomVersion = { viewModel.setCustomVersionLabel(it) },
                     onSetGithubRepo = { viewModel.setGithubRepo(it) },
                     onCheckUpdates = { viewModel.checkForUpdates(it) },
+                    onRefreshGitHubBuild = { viewModel.refreshLatestGitHubBuild() },
                     onPublishAdminRelease = { verName, verCode, repo, url, notes, force ->
                         viewModel.publishAdminReleaseVersion(verName, verCode, repo, url, notes, force)
                     },
@@ -471,7 +508,144 @@ private fun VyroStudioShell(
             }
         }
         }
+
+        activeUpdatePrompt?.let { prompt ->
+            AppUpdateDialog(
+                release = prompt,
+                isAdmin = userRole.isAdmin,
+                onDownload = {
+                    val url = prompt.downloadUrl.takeIf { GitHubUpdateService.isTrustedGitHubUrl(it) }
+                        ?: "https://github.com/${prompt.githubRepo}/releases/latest"
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        Toast.makeText(context, "No se pudo abrir el enlace de actualización", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDismiss = { viewModel.dismissUpdatePrompt() }
+            )
+        }
     }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    release: AppReleaseInfo,
+    isAdmin: Boolean,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalVyroPalette.current
+    val canDismiss = !release.forceUpdate || isAdmin
+
+    AlertDialog(
+        onDismissRequest = { if (canDismiss) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = canDismiss,
+            dismissOnClickOutside = canDismiss
+        ),
+        containerColor = palette.surfaceElevated,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.SystemUpdate,
+                contentDescription = "Actualización disponible",
+                tint = if (release.forceUpdate) palette.error else palette.primaryBright,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        title = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (release.forceUpdate) palette.error.copy(alpha = 0.18f)
+                            else palette.primary.copy(alpha = 0.18f)
+                        )
+                        .border(
+                            1.dp,
+                            if (release.forceUpdate) palette.error else palette.primaryBright,
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (release.forceUpdate) "ACTUALIZACIÓN OBLIGATORIA" else "NUEVA VERSIÓN DISPONIBLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (release.forceUpdate) palette.error else palette.primaryBright,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "VYRO9 Studio v${release.latestVersionName}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Instalada: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})  →  Nueva: v${release.latestVersionName} (Build ${release.latestVersionCode})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surfaceCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = release.releaseNotes.ifBlank { "Mejoras generales y optimizaciones de VYRO9 Studio." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                }
+                if (release.forceUpdate) {
+                    Text(
+                        text = "Esta actualización es obligatoria para continuar usando la aplicación.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownload,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (release.forceUpdate) palette.error else palette.primary
+                ),
+                modifier = Modifier.testTag("update_dialog_download_button")
+            ) {
+                Text("Actualizar ahora", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            if (!release.forceUpdate) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("update_dialog_later_button")
+                ) {
+                    Text("Más tarde", color = palette.textSecondary)
+                }
+            } else if (isAdmin) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("update_dialog_admin_skip_button")
+                ) {
+                    Text("Cerrar (Admin)", color = palette.textSecondary)
+                }
+            }
+        }
+    )
 }
 
 private fun hubTabLabel(tab: HubTab, strings: com.example.ui.theme.VyroStrings): String = when (tab) {

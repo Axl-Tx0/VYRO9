@@ -227,6 +227,7 @@ class CreativeAiService {
         project: VyroProject,
         keyframes: List<Bitmap>,
         creativeDirectionPrompt: String,
+        audioClips: List<Pair<ByteArray, String>> = emptyList(),
         previousPlan: AiEditPlan? = null,
         userFeedback: String? = null,
         onStreamChunk: (String) -> Unit = {}
@@ -246,6 +247,9 @@ class CreativeAiService {
             appendLine("Proyecto: '${project.name}', Aspecto: ${project.aspectRatio.label}, FPS: ${project.fps.value}, Duración total: ${totalDuration}ms, BPM base: ${project.beatBpm}.")
             appendLine("Estructura actual de pistas:")
             appendLine(clipSummary)
+            if (audioClips.isNotEmpty()) {
+                appendLine("Se adjuntaron ${audioClips.size} pista(s) de audio reales del proyecto: escucha el habla para transcribir subtítulos exactos (startMs/endMs) y detecta los golpes de ritmo/drops reales para sugerir cutTimestampsMs y suggestedBpm.")
+            }
             if (creativeDirectionPrompt.isNotBlank()) {
                 appendLine("Indicaciones iniciales del creador: $creativeDirectionPrompt")
             }
@@ -262,6 +266,13 @@ class CreativeAiService {
         val inputContent: Content = content {
             keyframes.take(6).forEach { bmp ->
                 image(bmp)
+            }
+            var remainingAudioBytes = 11_000_000
+            audioClips.forEach { (bytes, mime) ->
+                if (bytes.isNotEmpty() && bytes.size <= remainingAudioBytes) {
+                    inlineData(bytes, mime)
+                    remainingAudioBytes -= bytes.size
+                }
             }
             text(instruction)
         }

@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
@@ -76,15 +78,15 @@ import com.example.model.TextAnimationType
 import com.example.model.TimelineClip
 import com.example.model.TrackType
 import com.example.model.VyroProject
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalVyroPalette
 import com.example.ui.theme.LocalVyroStrings
-import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.VyroFontCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
@@ -102,18 +104,30 @@ fun EditorPreviewMonitor(
     val strings = LocalVyroStrings.current
     val context = LocalContext.current
 
-    val activeBaseClip = remember(project, playheadMs) {
-        project.tracks
-            .filter { it.visible && it.type == TrackType.VIDEO }
-            .sortedBy { it.orderIndex }
+    val sortedVideoTracks = remember(project) {
+        project.tracks.filter { it.visible && it.type == TrackType.VIDEO }.sortedBy { it.orderIndex }
+    }
+    val sortedOverlayTracks = remember(project) {
+        project.tracks.filter { it.visible && it.type == TrackType.OVERLAY }.sortedBy { it.orderIndex }
+    }
+    val activeAudioTrackList = remember(project) {
+        project.tracks.filter { !it.muted && it.type == TrackType.AUDIO }
+    }
+    val visibleTextTracks = remember(project) {
+        project.tracks.filter { it.visible && it.type == TrackType.TEXT }
+    }
+    val visibleEffectTracks = remember(project) {
+        project.tracks.filter { it.visible && it.type == TrackType.EFFECT }
+    }
+
+    val activeBaseClip = remember(sortedVideoTracks, playheadMs) {
+        sortedVideoTracks
             .flatMap { it.clips }
             .firstOrNull { playheadMs in it.startMs..it.endMs && (it.mediaType == MediaType.VIDEO || it.mediaType == MediaType.IMAGE) }
     }
 
-    val activeOverlayClips = remember(project, playheadMs) {
-        project.tracks
-            .filter { it.visible && it.type == TrackType.OVERLAY }
-            .sortedBy { it.orderIndex }
+    val activeOverlayClips = remember(sortedOverlayTracks, playheadMs) {
+        sortedOverlayTracks
             .flatMap { it.clips }
             .filter { playheadMs in it.startMs..it.endMs && (it.mediaType == MediaType.VIDEO || it.mediaType == MediaType.IMAGE) }
     }
@@ -122,24 +136,21 @@ fun EditorPreviewMonitor(
         activeOverlayClips.firstOrNull { it.mediaType == MediaType.VIDEO && it.mediaUri.isNotBlank() }
     }
 
-    val activeAudioClips = remember(project, playheadMs) {
-        project.tracks
-            .filter { !it.muted && it.type == TrackType.AUDIO }
+    val activeAudioClips = remember(activeAudioTrackList, playheadMs) {
+        activeAudioTrackList
             .flatMap { it.clips }
             .filter { !it.muted && playheadMs in it.startMs..it.endMs && it.mediaUri.isNotBlank() }
             .take(3)
     }
 
-    val activeTextClips = remember(project, playheadMs) {
-        project.tracks
-            .filter { it.visible && it.type == TrackType.TEXT }
+    val activeTextClips = remember(visibleTextTracks, playheadMs) {
+        visibleTextTracks
             .flatMap { it.clips }
             .filter { playheadMs in it.startMs..it.endMs && it.textConfig != null }
     }
 
-    val activeEffectLayerClips = remember(project, playheadMs) {
-        project.tracks
-            .filter { it.visible && it.type == TrackType.EFFECT }
+    val activeEffectLayerClips = remember(visibleEffectTracks, playheadMs) {
+        visibleEffectTracks
             .flatMap { it.clips }
             .filter { playheadMs in it.startMs..it.endMs }
     }
@@ -345,13 +356,16 @@ fun EditorPreviewMonitor(
         contentAlignment = Alignment.Center
     ) {
         val aspect = project.aspectRatio.ratioFloat
-        val frameModifier = if (maxWidth / maxHeight.coerceAtLeast(1.dp) > aspect) {
-            Modifier.fillMaxHeight().aspectRatio(aspect)
-        } else {
-            Modifier.fillMaxWidth().aspectRatio(aspect)
+        val frameModifier = remember(maxWidth, maxHeight, aspect) {
+            if (maxWidth / maxHeight.coerceAtLeast(1.dp) > aspect) {
+                Modifier.fillMaxHeight().aspectRatio(aspect)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(aspect)
+            }
         }
 
-        val maskShape = shapeForMaskAndCrop(activeBaseClip?.transform ?: ClipTransform())
+        val baseTransform = activeBaseClip?.transform ?: ClipTransform()
+        val maskShape = remember(baseTransform) { shapeForMaskAndCrop(baseTransform) }
 
         Box(
             modifier = frameModifier
@@ -394,7 +408,7 @@ fun EditorPreviewMonitor(
                 // 2. Simultaneous OVERLAY clips (images, cutouts, stickers, or PIP video)
                 activeOverlayClips.forEach { ovClip ->
                     val ovEval = remember(ovClip, playheadMs) { KeyframeEvaluator.evaluateAt(ovClip, playheadMs) }
-                    val ovShape = shapeForMaskAndCrop(ovClip.transform)
+                    val ovShape = remember(ovClip.transform) { shapeForMaskAndCrop(ovClip.transform) }
                     val ovPlayer = if (ovClip.id == activeVideoOverlayClip?.id) overlayVideoPlayer else null
                     VisualClipLayer(
                         clip = ovClip,
@@ -419,6 +433,53 @@ fun EditorPreviewMonitor(
                             )
                         )
                     }
+                    if (evaluatedState.halationIntensity > 0.02f) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFF6E40).copy(alpha = 0.22f * evaluatedState.halationIntensity),
+                                    Color(0xFFFF4020).copy(alpha = 0.16f * evaluatedState.halationIntensity),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.45f),
+                                radius = size.maxDimension * 0.7f
+                            )
+                        )
+                    }
+                    if (evaluatedState.duotoneIntensity > 0.02f) {
+                        val (cStart, cEnd) = when {
+                            evaluatedState.duotonePaletteParam < 0.33f -> Color(0xFF00E5FF) to Color(0xFFEC4899)
+                            evaluatedState.duotonePaletteParam < 0.66f -> Color(0xFFF59E0B) to Color(0xFF7C3AED)
+                            else -> Color(0xFF10B981) to Color(0xFF1E3A8A)
+                        }
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    cStart.copy(alpha = 0.36f * evaluatedState.duotoneIntensity),
+                                    cEnd.copy(alpha = 0.38f * evaluatedState.duotoneIntensity)
+                                )
+                            )
+                        )
+                    }
+                    if (evaluatedState.thermalIntensity > 0.02f) {
+                        val a = 0.34f * evaluatedState.thermalIntensity
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF1D4ED8).copy(alpha = a),
+                                    Color(0xFFC026D3).copy(alpha = a),
+                                    Color(0xFFF97316).copy(alpha = a),
+                                    Color(0xFFFACC15).copy(alpha = a)
+                                ),
+                                start = Offset(0f, size.height),
+                                end = Offset(size.width, 0f)
+                            )
+                        )
+                    }
+                    if (abs(evaluatedState.colorWarmth) > 0.05f && activeBaseClip?.mediaType == MediaType.VIDEO) {
+                        val warmColor = if (evaluatedState.colorWarmth > 0f) Color(0xFFFF9800) else Color(0xFF38BDF8)
+                        drawRect(color = warmColor.copy(alpha = abs(evaluatedState.colorWarmth) * 0.14f))
+                    }
                     if (evaluatedState.lightLeakIntensity > 0.02f) {
                         drawRect(
                             brush = Brush.linearGradient(
@@ -429,6 +490,20 @@ fun EditorPreviewMonitor(
                                 ),
                                 start = Offset.Zero,
                                 end = Offset(size.width * 0.7f, size.height * 0.6f)
+                            )
+                        )
+                    }
+                    if (evaluatedState.prismRaysIntensity > 0.02f) {
+                        val a = 0.28f * evaluatedState.prismRaysIntensity
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0xFFF43F5E).copy(alpha = a),
+                                    Color(0xFFFACC15).copy(alpha = a),
+                                    Color(0xFF38BDF8).copy(alpha = a),
+                                    Color.Transparent
+                                )
                             )
                         )
                     }
@@ -474,6 +549,35 @@ fun EditorPreviewMonitor(
                             )
                         }
                     }
+                    if (evaluatedState.rainIntensity > 0.02f) {
+                        val drops = (26 * evaluatedState.rainIntensity).toInt().coerceAtLeast(8)
+                        val rainColor = Color(0xFFD2EBFF).copy(alpha = 0.42f * evaluatedState.rainIntensity)
+                        val tick = playheadMs / 16L
+                        for (i in 0 until drops) {
+                            val rx = ((i * 193 + tick * 7) % 1000) / 1000f * size.width
+                            val ry = ((i * 317 + tick * 23) % 1000) / 1000f * size.height
+                            drawLine(
+                                color = rainColor,
+                                start = Offset(rx, ry),
+                                end = Offset(rx - size.width * 0.015f, ry + size.height * 0.055f),
+                                strokeWidth = 2f
+                            )
+                        }
+                    }
+                    if (evaluatedState.snowIntensity > 0.02f) {
+                        val flakes = (24 * evaluatedState.snowIntensity).toInt().coerceAtLeast(8)
+                        val snowColor = Color.White.copy(alpha = 0.78f * evaluatedState.snowIntensity)
+                        val tick = playheadMs / 30L
+                        for (i in 0 until flakes) {
+                            val sx = ((i * 223 + tick * 3) % 1000) / 1000f * size.width
+                            val sy = ((i * 409 + tick * 7) % 1000) / 1000f * size.height
+                            drawCircle(
+                                color = snowColor,
+                                radius = if (i % 3 == 0) 4.2f else 2.5f,
+                                center = Offset(sx, sy)
+                            )
+                        }
+                    }
                     if (evaluatedState.auroraIntensity > 0.02f) {
                         drawRect(
                             brush = Brush.linearGradient(
@@ -487,17 +591,28 @@ fun EditorPreviewMonitor(
                             )
                         )
                     }
-                    if (evaluatedState.vhsIntensity > 0.02f) {
-                        val lineStep = 8f
+                    if (evaluatedState.vhsIntensity > 0.02f || evaluatedState.crtScanlinesIntensity > 0.02f) {
+                        val scanAlpha = maxOf(evaluatedState.vhsIntensity * 0.35f, evaluatedState.crtScanlinesIntensity * 0.42f)
+                        val lineStep = if (evaluatedState.crtScanlinesIntensity > evaluatedState.vhsIntensity) 6f else 8f
                         var y = ((playheadMs / 30L) % 8).toFloat()
                         while (y < size.height) {
                             drawLine(
-                                color = Color.Black.copy(alpha = 0.35f * evaluatedState.vhsIntensity),
+                                color = Color.Black.copy(alpha = scanAlpha),
                                 start = Offset(0f, y),
                                 end = Offset(size.width, y),
                                 strokeWidth = 2f
                             )
                             y += lineStep
+                        }
+                    }
+                    if (evaluatedState.oldFilmIntensity > 0.02f) {
+                        val flickerAlpha = if (((playheadMs / 85L) % 5L) == 0L) 0.14f else 0.03f
+                        drawRect(color = Color(0xFFFFF4D6).copy(alpha = flickerAlpha * evaluatedState.oldFilmIntensity))
+                        val scratchCount = (3 * evaluatedState.oldFilmIntensity).toInt().coerceAtLeast(1)
+                        val scratchColor = Color.White.copy(alpha = 0.35f * evaluatedState.oldFilmIntensity)
+                        for (s in 0 until scratchCount) {
+                            val sx = ((s * 331 + (playheadMs / 90L) * 73) % 100) / 100f * size.width
+                            drawLine(scratchColor, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 1.5f)
                         }
                     }
                     if (evaluatedState.pixelateIntensity > 0.02f) {
@@ -548,6 +663,22 @@ fun EditorPreviewMonitor(
                             style = Stroke(width = 8f * evaluatedState.neonEdgeIntensity + 2f)
                         )
                     }
+                    if (evaluatedState.lightSweepProgress in 0f..1f) {
+                        val sweepX = (evaluatedState.lightSweepProgress * 1.4f - 0.2f) * size.width
+                        val sweepW = size.width * 0.26f
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.72f),
+                                    palette.primaryBright.copy(alpha = 0.42f),
+                                    Color.Transparent
+                                ),
+                                start = Offset(sweepX - sweepW, 0f),
+                                end = Offset(sweepX + sweepW, size.height)
+                            )
+                        )
+                    }
                     if (evaluatedState.vignetteIntensity > 0.02f) {
                         drawRect(
                             brush = Brush.radialGradient(
@@ -561,6 +692,31 @@ fun EditorPreviewMonitor(
                     }
                     if (evaluatedState.flashAlpha > 0.02f) {
                         drawRect(color = Color.White.copy(alpha = evaluatedState.flashAlpha))
+                    }
+                    if (evaluatedState.wipeHorizontalProgress < 0.999f) {
+                        val openW = size.width * evaluatedState.wipeHorizontalProgress.coerceIn(0f, 1f)
+                        val margin = (size.width - openW) / 2f
+                        if (margin > 0.5f) {
+                            drawRect(Color.Black, topLeft = Offset.Zero, size = Size(margin, size.height))
+                            drawRect(Color.Black, topLeft = Offset(size.width - margin, 0f), size = Size(margin, size.height))
+                        }
+                    }
+                    if (evaluatedState.wipeCircleProgress < 0.999f) {
+                        val maxRadius = hypot((size.width / 2f).toDouble(), (size.height / 2f).toDouble()).toFloat()
+                        val radius = (maxRadius * evaluatedState.wipeCircleProgress.coerceIn(0f, 1f)).coerceAtLeast(1f)
+                        val irisPath = Path().apply {
+                            fillType = PathFillType.EvenOdd
+                            addRect(Rect(0f, 0f, size.width, size.height))
+                            addOval(
+                                Rect(
+                                    size.width / 2f - radius,
+                                    size.height / 2f - radius,
+                                    size.width / 2f + radius,
+                                    size.height / 2f + radius
+                                )
+                            )
+                        }
+                        drawPath(irisPath, Color.Black)
                     }
                     val baseMask = activeBaseClip?.transform?.maskType ?: MaskType.NONE
                     if (baseMask == MaskType.CINEMA_BARS || baseMask == MaskType.SPLIT_H || evaluatedState.letterboxAmount > 0.05f) {
@@ -581,10 +737,8 @@ fun EditorPreviewMonitor(
                 val tc = tClip.textConfig ?: return@forEach
                 val localMs = (playheadMs - tClip.startMs).coerceAtLeast(0L)
                 val animProgress = (localMs / 450f).coerceIn(0f, 1f)
-                val fontFam = when (tc.fontFamilyId) {
-                    "jetbrains_mono" -> JetBrainsMonoFontFamily
-                    "plus_jakarta_sans" -> PlusJakartaSansFontFamily
-                    else -> SpaceGroteskFontFamily
+                val fontFam = remember(tc.fontFamilyId) {
+                    VyroFontCatalog.resolveComposeFontFamily(tc.fontFamilyId)
                 }
                 val textAlpha = when (tc.animIn) {
                     TextAnimationType.FADE -> animProgress
@@ -598,10 +752,21 @@ fun EditorPreviewMonitor(
                     TextAnimationType.POP -> 0.65f + 0.35f * animProgress
                     else -> 1f
                 }
+                val baseText = if (tc.uppercase) tc.text.uppercase() else tc.text
                 val shownText = if (tc.animIn == TextAnimationType.TYPEWRITER && localMs < 1400L) {
-                    val chars = (tc.text.length * (localMs / 1400f)).toInt().coerceIn(1, tc.text.length)
-                    tc.text.take(chars)
-                } else tc.text
+                    val chars = (baseText.length * (localMs / 1400f)).toInt().coerceIn(1, baseText.length)
+                    baseText.take(chars)
+                } else baseText
+
+                val bgAlpha = android.graphics.Color.alpha(tc.bgColorHex.toInt())
+                val pillModifier = if (bgAlpha > 0) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(tc.bgColorHex))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                } else {
+                    Modifier.padding(horizontal = 12.dp)
+                }
 
                 Text(
                     text = shownText,
@@ -609,6 +774,7 @@ fun EditorPreviewMonitor(
                         fontFamily = fontFam,
                         fontWeight = FontWeight.Bold,
                         fontSize = (tc.fontSizeSp * 0.75f).sp,
+                        letterSpacing = tc.letterSpacingSp.sp,
                         color = Color(tc.colorHex),
                         shadow = if (tc.hasShadow) {
                             Shadow(
@@ -633,7 +799,7 @@ fun EditorPreviewMonitor(
                             rotationZ = tClip.transform.rotationDeg
                         }
                         .alpha(textAlpha)
-                        .padding(horizontal = 12.dp)
+                        .then(pillModifier)
                 )
             }
 
@@ -714,8 +880,22 @@ private fun VisualClipLayer(
             modifier = transformMod
         )
     } else if (clip.mediaType == MediaType.IMAGE) {
-        val colorMatrix = remember(eval.colorSaturation) {
-            ColorMatrix().apply { setToSaturation(eval.colorSaturation) }
+        val colorMatrix = remember(eval.colorSaturation, eval.colorContrast, eval.colorWarmth) {
+            ColorMatrix().apply {
+                setToSaturation(eval.colorSaturation)
+                val c = eval.colorContrast
+                val t = (-0.5f * c + 0.5f) * 255f
+                val warmShift = eval.colorWarmth * 0.18f
+                val contrastWarmth = ColorMatrix(
+                    floatArrayOf(
+                        c * (1f + warmShift), 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, c * (1f - warmShift), 0f, t,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                timesAssign(contrastWarmth)
+            }
         }
         if (clip.transform.chromaKeyEnabled) {
             val keyedBitmap by produceState<Bitmap?>(

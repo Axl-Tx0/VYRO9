@@ -232,9 +232,27 @@ class VyroCompositionCanvasOverlay(
     private val showWatermark: Boolean
 ) : CanvasOverlay(/* useInputFrameDimensions= */ true) {
 
-    private val spaceGrotesk: Typeface? = runCatching { ResourcesCompat.getFont(context, R.font.space_grotesk) }.getOrNull()
-    private val plusJakarta: Typeface? = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
-    private val jetBrainsMono: Typeface? = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
+    private val boldTypefaceCache = HashMap<String, Typeface>(24)
+    private val reusablePath = Path()
+    private val reusableRectF = RectF()
+    private val reusableSrcRect = Rect()
+
+    private data class CachedLayoutKey(
+        val text: String,
+        val fontId: String,
+        val textSizePx: Int,
+        val maxWidth: Int,
+        val letterSpacingBucket: Int
+    )
+
+    private val staticLayoutCache = object : android.util.LruCache<CachedLayoutKey, Pair<StaticLayout, TextPaint>>(24) {}
+
+    private fun resolveBoldTypeface(fontId: String): Typeface {
+        return boldTypefaceCache.getOrPut(fontId) {
+            val base = com.example.ui.theme.VyroFontCatalog.resolveAndroidTypeface(context, fontId)
+            Typeface.create(base, Typeface.BOLD)
+        }
+    }
 
     private val overlayBitmaps: Map<String, Bitmap> by lazy {
         val loaded = mutableMapOf<String, Bitmap>()
@@ -324,15 +342,15 @@ class VyroCompositionCanvasOverlay(
         h: Float
     ) {
         val tf = clip.transform
-        val srcRect = Rect(
+        reusableSrcRect.set(
             (tf.cropLeft.coerceIn(0f, 0.85f) * bmp.width).toInt(),
             (tf.cropTop.coerceIn(0f, 0.85f) * bmp.height).toInt(),
             (tf.cropRight.coerceIn(0.15f, 1f) * bmp.width).toInt().coerceAtLeast(1),
             (tf.cropBottom.coerceIn(0.15f, 1f) * bmp.height).toInt().coerceAtLeast(1)
         )
-        if (srcRect.width() <= 1 || srcRect.height() <= 1) return
+        if (reusableSrcRect.width() <= 1 || reusableSrcRect.height() <= 1) return
 
-        val aspect = srcRect.width().toFloat() / srcRect.height().toFloat()
+        val aspect = reusableSrcRect.width().toFloat() / reusableSrcRect.height().toFloat()
         val drawW: Float
         val drawH: Float
         if (w / h > aspect) {
@@ -355,32 +373,33 @@ class VyroCompositionCanvasOverlay(
         if (eval.rotationDeg != 0f) {
             canvas.rotate(eval.rotationDeg)
         }
-        val dst = RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f)
-        applyMaskClipPath(canvas, tf.maskType, dst)
+        reusableRectF.set(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f)
+        applyMaskClipPath(canvas, tf.maskType, reusableRectF)
         paint.reset()
         paint.isAntiAlias = true
         paint.isFilterBitmap = true
         paint.alpha = (eval.opacity.coerceIn(0f, 1f) * 255).toInt()
-        canvas.drawBitmap(bmp, srcRect, dst, paint)
+        canvas.drawBitmap(bmp, reusableSrcRect, reusableRectF, paint)
         canvas.restore()
     }
 
     private fun applyMaskClipPath(canvas: Canvas, maskType: MaskType, rect: RectF) {
         when (maskType) {
             MaskType.CIRCLE -> {
-                val path = Path().apply {
-                    addCircle(rect.centerX(), rect.centerY(), minOf(rect.width(), rect.height()) / 2f, Path.Direction.CW)
-                }
-                canvas.clipPath(path)
+                reusablePath.reset()
+                reusablePath.fillType = Path.FillType.WINDING
+                reusablePath.addCircle(rect.centerX(), rect.centerY(), minOf(rect.width(), rect.height()) / 2f, Path.Direction.CW)
+                canvas.clipPath(reusablePath)
             }
             MaskType.RECTANGLE -> {
                 val r = minOf(rect.width(), rect.height()) * 0.08f
-                val path = Path().apply { addRoundRect(rect, r, r, Path.Direction.CW) }
-                canvas.clipPath(path)
+                reusablePath.reset()
+                reusablePath.fillType = Path.FillType.WINDING
+                reusablePath.addRoundRect(rect, r, r, Path.Direction.CW)
+                canvas.clipPath(reusablePath)
             }
             MaskType.SPLIT_H -> {
-                val band = RectF(rect.left, rect.top + rect.height() * 0.22f, rect.right, rect.bottom - rect.height() * 0.22f)
-                canvas.clipRect(band)
+                canvas.clipRect(rect.left, rect.top + rect.height() * 0.22f, rect.right, rect.bottom - rect.height() * 0.22f)
             }
             else -> Unit
         }
@@ -411,12 +430,80 @@ class VyroCompositionCanvasOverlay(
             paint.shader = null
         }
 
+        if (eval.halationIntensity > 0.02f) {
+            paint.shader = RadialGradient(
+                w * 0.5f, h * 0.45f, maxOf(w, h) * 0.7f,
+                intArrayOf(
+                    Color.argb((0.22f * eval.halationIntensity * 255).toInt(), 255, 110, 64),
+                    Color.argb((0.18f * eval.halationIntensity * 255).toInt(), 255, 64, 32),
+                    Color.TRANSPARENT
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
+        if (eval.duotoneIntensity > 0.02f) {
+            val (cStart, cEnd) = when {
+                eval.duotonePaletteParam < 0.33f -> Color.rgb(0, 229, 255) to Color.rgb(236, 72, 153)
+                eval.duotonePaletteParam < 0.66f -> Color.rgb(245, 158, 11) to Color.rgb(124, 58, 237)
+                else -> Color.rgb(16, 185, 129) to Color.rgb(30, 58, 138)
+            }
+            val a1 = (0.36f * eval.duotoneIntensity * 255).toInt().coerceIn(0, 255)
+            val a2 = (0.38f * eval.duotoneIntensity * 255).toInt().coerceIn(0, 255)
+            paint.shader = LinearGradient(
+                0f, 0f, w, h,
+                Color.argb(a1, Color.red(cStart), Color.green(cStart), Color.blue(cStart)),
+                Color.argb(a2, Color.red(cEnd), Color.green(cEnd), Color.blue(cEnd)),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
+        if (eval.thermalIntensity > 0.02f) {
+            val a = (0.34f * eval.thermalIntensity * 255).toInt().coerceIn(0, 255)
+            paint.shader = LinearGradient(
+                0f, h, w, 0f,
+                intArrayOf(
+                    Color.argb(a, 29, 78, 216),
+                    Color.argb(a, 192, 38, 211),
+                    Color.argb(a, 249, 115, 22),
+                    Color.argb(a, 250, 204, 21)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
         if (eval.lightLeakIntensity > 0.02f) {
             paint.shader = LinearGradient(
                 0f, 0f, w * 0.7f, h * 0.6f,
                 intArrayOf(
                     Color.argb((0.42f * eval.lightLeakIntensity * 255).toInt(), 255, 122, 24),
                     Color.argb((0.18f * eval.lightLeakIntensity * 255).toInt(), 175, 0, 45),
+                    Color.TRANSPARENT
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
+        if (eval.prismRaysIntensity > 0.02f) {
+            val a = (0.28f * eval.prismRaysIntensity * 255).toInt().coerceIn(0, 255)
+            paint.shader = LinearGradient(
+                0f, 0f, w, h,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(a, 244, 63, 94),
+                    Color.argb(a, 250, 204, 21),
+                    Color.argb(a, 56, 189, 248),
                     Color.TRANSPARENT
                 ),
                 null,
@@ -464,6 +551,30 @@ class VyroCompositionCanvasOverlay(
             }
         }
 
+        if (eval.rainIntensity > 0.02f) {
+            val drops = (28 * eval.rainIntensity).toInt().coerceAtLeast(8)
+            paint.color = Color.argb((0.42f * eval.rainIntensity * 255).toInt(), 210, 235, 255)
+            paint.strokeWidth = (w * 0.0022f).coerceIn(1.5f, 3f)
+            val tick = timelineMs / 16L
+            for (i in 0 until drops) {
+                val rx = ((i * 193 + tick * 7) % 1000) / 1000f * w
+                val ry = ((i * 317 + tick * 23) % 1000) / 1000f * h
+                canvas.drawLine(rx, ry, rx - w * 0.015f, ry + h * 0.055f, paint)
+            }
+        }
+
+        if (eval.snowIntensity > 0.02f) {
+            val flakes = (26 * eval.snowIntensity).toInt().coerceAtLeast(8)
+            paint.color = Color.argb((0.78f * eval.snowIntensity * 255).toInt(), 255, 255, 255)
+            val tick = timelineMs / 30L
+            for (i in 0 until flakes) {
+                val sx = ((i * 223 + tick * 3) % 1000) / 1000f * w
+                val sy = ((i * 409 + tick * 7) % 1000) / 1000f * h
+                val r = (w * 0.0035f).coerceAtLeast(2.2f) * if (i % 3 == 0) 1.6f else 1f
+                canvas.drawCircle(sx, sy, r, paint)
+            }
+        }
+
         if (eval.auroraIntensity > 0.02f) {
             paint.shader = LinearGradient(
                 0f, h * 0.2f, w, h * 0.85f,
@@ -479,13 +590,28 @@ class VyroCompositionCanvasOverlay(
             paint.shader = null
         }
 
-        if (eval.vhsIntensity > 0.02f) {
-            paint.color = Color.argb((0.35f * eval.vhsIntensity * 255).toInt(), 0, 0, 0)
+        if (eval.vhsIntensity > 0.02f || eval.crtScanlinesIntensity > 0.02f) {
+            val scanAlpha = maxOf(eval.vhsIntensity * 0.35f, eval.crtScanlinesIntensity * 0.42f)
+            val step = if (eval.crtScanlinesIntensity > eval.vhsIntensity) 6f else 8f
+            paint.color = Color.argb((scanAlpha * 255).toInt().coerceIn(0, 255), 0, 0, 0)
             paint.strokeWidth = 2f
             var y = ((timelineMs / 30L) % 8).toFloat()
             while (y < h) {
                 canvas.drawLine(0f, y, w, y, paint)
-                y += 8f
+                y += step
+            }
+        }
+
+        if (eval.oldFilmIntensity > 0.02f) {
+            val flickerAlpha = if (((timelineMs / 85L) % 5L) == 0L) 0.14f else 0.03f
+            paint.color = Color.argb((flickerAlpha * eval.oldFilmIntensity * 255).toInt(), 255, 244, 214)
+            canvas.drawRect(0f, 0f, w, h, paint)
+            val scratchCount = (3 * eval.oldFilmIntensity).toInt().coerceAtLeast(1)
+            paint.color = Color.argb((0.35f * eval.oldFilmIntensity * 255).toInt(), 255, 255, 255)
+            paint.strokeWidth = 1.6f
+            for (s in 0 until scratchCount) {
+                val sx = ((s * 331 + (timelineMs / 90L) * 73) % 100) / 100f * w
+                canvas.drawLine(sx, 0f, sx, h, paint)
             }
         }
 
@@ -544,6 +670,24 @@ class VyroCompositionCanvasOverlay(
             canvas.drawRect(0f, 0f, w, h, strokePaint)
         }
 
+        if (eval.lightSweepProgress in 0f..1f) {
+            val sweepX = (eval.lightSweepProgress * 1.4f - 0.2f) * w
+            val sweepW = w * 0.26f
+            paint.shader = LinearGradient(
+                sweepX - sweepW, 0f, sweepX + sweepW, h,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(185, 255, 255, 255),
+                    Color.argb(110, Color.red(accentColorInt), Color.green(accentColorInt), Color.blue(accentColorInt)),
+                    Color.TRANSPARENT
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
         if (eval.vignetteIntensity > 0.02f) {
             paint.shader = RadialGradient(
                 w / 2f, h / 2f, maxOf(w, h) * 0.72f,
@@ -561,6 +705,27 @@ class VyroCompositionCanvasOverlay(
         if (eval.flashAlpha > 0.02f) {
             paint.color = Color.argb((eval.flashAlpha.coerceIn(0f, 1f) * 255).toInt(), 255, 255, 255)
             canvas.drawRect(0f, 0f, w, h, paint)
+        }
+
+        // Geometric wipe transition masks (API 24+ safe)
+        if (eval.wipeHorizontalProgress < 0.999f) {
+            val openW = (w * eval.wipeHorizontalProgress.coerceIn(0f, 1f))
+            val margin = (w - openW) / 2f
+            paint.color = Color.BLACK
+            if (margin > 0.5f) {
+                canvas.drawRect(0f, 0f, margin, h, paint)
+                canvas.drawRect(w - margin, 0f, w, h, paint)
+            }
+        }
+        if (eval.wipeCircleProgress < 0.999f) {
+            val maxRadius = kotlin.math.hypot((w / 2f).toDouble(), (h / 2f).toDouble()).toFloat()
+            val radius = (maxRadius * eval.wipeCircleProgress.coerceIn(0f, 1f)).coerceAtLeast(1f)
+            reusablePath.reset()
+            reusablePath.fillType = Path.FillType.EVEN_ODD
+            reusablePath.addRect(0f, 0f, w, h, Path.Direction.CW)
+            reusablePath.addCircle(w / 2f, h / 2f, radius, Path.Direction.CW)
+            paint.color = Color.BLACK
+            canvas.drawPath(reusablePath, paint)
         }
 
         if (maskType == MaskType.CINEMA_BARS || maskType == MaskType.SPLIT_H || eval.letterboxAmount > 0.05f) {
@@ -600,40 +765,51 @@ class VyroCompositionCanvasOverlay(
             TextAnimationType.POP -> 0.65f + 0.35f * animProgress
             else -> 1f
         }
+        val rawBaseText = if (tc.uppercase) tc.text.uppercase() else tc.text
         val shownText = if (tc.animIn == TextAnimationType.TYPEWRITER && localMs < 1400L) {
-            val chars = (tc.text.length * (localMs / 1400f)).toInt().coerceIn(1, tc.text.length)
-            tc.text.take(chars)
-        } else tc.text
+            val chars = (rawBaseText.length * (localMs / 1400f)).toInt().coerceIn(1, rawBaseText.length)
+            rawBaseText.take(chars)
+        } else rawBaseText
 
         if (shownText.isBlank()) return
 
-        val tf = when (tc.fontFamilyId) {
-            "jetbrains_mono" -> jetBrainsMono ?: Typeface.MONOSPACE
-            "plus_jakarta_sans" -> plusJakarta ?: Typeface.SANS_SERIF
-            else -> spaceGrotesk ?: Typeface.SANS_SERIF
+        val scaleRatio = (minOf(w, h) / 720f).coerceAtLeast(0.75f)
+        val targetTextSize = tc.fontSizeSp * 1.45f * scaleRatio
+        val maxTextW = (w * 0.88f).toInt().coerceAtLeast(100)
+        val spacingEm = tc.letterSpacingSp * 0.04f
+        val layoutKey = CachedLayoutKey(
+            text = shownText,
+            fontId = tc.fontFamilyId,
+            textSizePx = targetTextSize.roundToInt(),
+            maxWidth = maxTextW,
+            letterSpacingBucket = (spacingEm * 100).roundToInt()
+        )
+
+        val (staticLayout, cachedPaint) = staticLayoutCache.get(layoutKey) ?: run {
+            val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = resolveBoldTypeface(tc.fontFamilyId)
+                textSize = targetTextSize
+                letterSpacing = spacingEm
+            }
+            val layout = StaticLayout.Builder
+                .obtain(shownText, 0, shownText.length, tp, maxTextW)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build()
+            (layout to tp).also { staticLayoutCache.put(layoutKey, it) }
         }
 
-        val scaleRatio = (minOf(w, h) / 720f).coerceAtLeast(0.75f)
-        textPaint.reset()
-        textPaint.isAntiAlias = true
-        textPaint.typeface = Typeface.create(tf, Typeface.BOLD)
-        textPaint.textSize = tc.fontSizeSp * 1.45f * scaleRatio
-        textPaint.color = tc.colorHex.toInt()
-        textPaint.alpha = (alphaFrac * 255).toInt()
+        cachedPaint.color = tc.colorHex.toInt()
+        cachedPaint.alpha = (alphaFrac * 255).toInt()
         if (tc.hasShadow) {
-            textPaint.setShadowLayer(
+            cachedPaint.setShadowLayer(
                 tc.outlineWidth * 2.5f * scaleRatio,
                 2.5f * scaleRatio,
                 2.5f * scaleRatio,
                 tc.outlineColorHex.toInt()
             )
+        } else {
+            cachedPaint.clearShadowLayer()
         }
-
-        val maxTextW = (w * 0.88f).toInt().coerceAtLeast(100)
-        val staticLayout = StaticLayout.Builder
-            .obtain(shownText, 0, shownText.length, textPaint, maxTextW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .build()
 
         canvas.save()
         val cx = w / 2f + tClip.transform.posX * w * 0.42f
@@ -644,6 +820,30 @@ class VyroCompositionCanvasOverlay(
         if (tClip.transform.rotationDeg != 0f) {
             canvas.rotate(tClip.transform.rotationDeg)
         }
+
+        // Caption background pill if non-transparent
+        val bgColorInt = tc.bgColorHex.toInt()
+        if (Color.alpha(bgColorInt) > 0) {
+            var maxLineW = 0f
+            for (line in 0 until staticLayout.lineCount) {
+                maxLineW = maxOf(maxLineW, staticLayout.getLineWidth(line))
+            }
+            val padX = 18f * scaleRatio
+            val padY = 10f * scaleRatio
+            reusableRectF.set(
+                -maxLineW / 2f - padX,
+                -staticLayout.height / 2f - padY,
+                maxLineW / 2f + padX,
+                staticLayout.height / 2f + padY
+            )
+            paint.reset()
+            paint.isAntiAlias = true
+            paint.color = bgColorInt
+            paint.alpha = (Color.alpha(bgColorInt) * alphaFrac).toInt().coerceIn(0, 255)
+            val corner = 12f * scaleRatio
+            canvas.drawRoundRect(reusableRectF, corner, corner, paint)
+        }
+
         canvas.translate(-maxTextW / 2f, -staticLayout.height / 2f)
         staticLayout.draw(canvas)
         canvas.restore()
@@ -655,7 +855,7 @@ class VyroCompositionCanvasOverlay(
         textPaint.isAntiAlias = true
         textPaint.color = Color.WHITE
         textPaint.textSize = textPx
-        textPaint.typeface = Typeface.create(spaceGrotesk ?: Typeface.DEFAULT, Typeface.BOLD)
+        textPaint.typeface = resolveBoldTypeface("space_grotesk")
         textPaint.letterSpacing = 0.14f
         textPaint.setShadowLayer(4f, 1.5f, 1.5f, Color.argb(210, 0, 0, 0))
 
@@ -671,19 +871,19 @@ class VyroCompositionCanvasOverlay(
         val left = marginX
         val bottom = h - marginY
         val top = bottom - boxH
-        val rect = RectF(left, top, left + boxW, bottom)
+        reusableRectF.set(left, top, left + boxW, bottom)
         val radius = boxH * 0.28f
 
         paint.reset()
         paint.isAntiAlias = true
         paint.color = Color.argb(128, 8, 8, 14)
-        canvas.drawRoundRect(rect, radius, radius, paint)
+        canvas.drawRoundRect(reusableRectF, radius, radius, paint)
 
         strokePaint.color = Color.argb(95, 255, 255, 255)
         strokePaint.strokeWidth = 2f
-        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        canvas.drawRoundRect(reusableRectF, radius, radius, strokePaint)
 
-        val baselineY = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+        val baselineY = reusableRectF.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(label, left + padX, baselineY, textPaint)
     }
 }

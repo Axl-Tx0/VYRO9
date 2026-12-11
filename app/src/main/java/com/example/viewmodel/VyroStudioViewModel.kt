@@ -46,7 +46,10 @@ import com.example.model.VyroProject
 import com.example.model.VyroTemplate
 import com.example.model.VyroThemeType
 import com.google.firebase.firestore.FirebaseFirestoreException
+import android.content.Context
+import com.example.media.VyroArchiveManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -55,9 +58,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private const val TAG = "VyroStudioVM"
@@ -142,6 +148,17 @@ class VyroStudioViewModel(
     private val _remoteReleaseInfo = MutableStateFlow<AppReleaseInfo?>(null)
     val remoteReleaseInfo: StateFlow<AppReleaseInfo?> = _remoteReleaseInfo.asStateFlow()
 
+    private val _latestGitHubRelease = MutableStateFlow<AppReleaseInfo?>(null)
+    val latestGitHubRelease: StateFlow<AppReleaseInfo?> = _latestGitHubRelease.asStateFlow()
+
+    private val _activeUpdatePrompt = MutableStateFlow<AppReleaseInfo?>(null)
+    val activeUpdatePrompt: StateFlow<AppReleaseInfo?> = _activeUpdatePrompt.asStateFlow()
+
+    private val _isPublishingRelease = MutableStateFlow(false)
+    val isPublishingRelease: StateFlow<Boolean> = _isPublishingRelease.asStateFlow()
+
+    private var dismissedUpdateKeys = mutableSetOf<String>()
+
     private val _userRole = MutableStateFlow(resolveBaseUserRole(userEmail))
     val userRole: StateFlow<UserRoleInfo> = _userRole.asStateFlow()
 
@@ -159,6 +176,11 @@ class VyroStudioViewModel(
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
 
+    val missingMediaClipIds: StateFlow<Set<String>> = _activeProject
+        .map { MediaInspector.findMissingLocalMediaClipIds(it) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
     private var autoSaveJob: Job? = null
 
     init {
@@ -171,13 +193,14 @@ class VyroStudioViewModel(
                 preferences.setPreviewQuality(PreviewQuality.fromId(remote.previewQuality))
                 preferences.setAutoSaveEnabled(remote.autoSaveEnabled)
             }
-            // Pull admin-configured release info on launch
-            repository.fetchAppReleaseConfig()?.let { cfg ->
+            // Pull admin-configured release info on launch & fetch latest GitHub build silently
+            val initialCloud = repository.fetchAppReleaseConfig()?.also { cfg ->
                 _remoteReleaseInfo.value = cfg
                 if (cfg.githubRepo.isNotBlank() && !cfg.githubRepo.equals("axeldelvalle737/VYRO9", ignoreCase = true)) {
                     preferences.setGithubRepo(cfg.githubRepo)
                 }
             }
+            refreshLatestGitHubBuildInternal(cloudRelease = initialCloud)
             // Resolve Pro & Admin role from Firestore
             val hasPro = repository.checkUserProStatus(userEmail)
             _userRole.value = _userRole.value.copy(
@@ -185,6 +208,38 @@ class VyroStudioViewModel(
             )
             if (isAdminEmail(userEmail)) {
                 _proMembers.value = repository.listProMembers()
+            }
+        }
+        viewModelScope.launch {
+            repository.observeAppReleaseConfig().collect { cfg ->
+                _remoteReleaseInfo.value = cfg
+                if (cfg != null) {
+                    val targetRepo = cfg.githubRepo.takeIf {
+                        it.isNotBlank() && !it.equals("axeldelvalle737/VYRO9", ignoreCase = true)
+                    } ?: settings.value.githubRepo
+                    val effective = resolveEffectiveRelease(
+                        cloudRelease = cfg,
+                        ghRelease = _latestGitHubRelease.value,
+                        targetRepo = targetRepo,
+                        allowDifferentRepoCloud = true
+                    )
+                    evaluateAndPromptUpdate(effective)
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeUserProStatus(userEmail).collect { hasPro ->
+                _userRole.value = _userRole.value.copy(
+                    isPro = isAdminEmail(userEmail) || hasPro
+                )
+            }
+        }
+        viewModelScope.launch {
+            val loaded = projectsState.firstOrNull { it is ProjectsUiState.Success } as? ProjectsUiState.Success
+            if (loaded != null) {
+                withContext(Dispatchers.IO) {
+                    MediaInspector.pruneOrphanedMediaFiles(app, loaded.projects + _activeProject.value)
+                }
             }
         }
     }
@@ -263,14 +318,18 @@ class VyroStudioViewModel(
             if (_activeProject.value.id == projectId) {
                 _activeProject.value = VyroProject(userId = currentUserId)
             }
+            val currentList = (projectsState.value as? ProjectsUiState.Success)?.projects.orEmpty()
+                .filterNot { it.id == projectId }
+            withContext(Dispatchers.IO) {
+                MediaInspector.pruneOrphanedMediaFiles(app, currentList + _activeProject.value)
+            }
             _statusBanner.value = "Proyecto eliminado"
         }
     }
 
     fun exportProjectJson(): String = VyroProjectSerializer.toJson(_activeProject.value)
 
-    fun importProjectJson(rawJson: String): Boolean {
-        val parsed = VyroProjectSerializer.fromJson(rawJson) ?: return false
+    fun importParsedProject(parsed: VyroProject): Boolean {
         val reowned = parsed.copy(
             id = "proj_${UUID.randomUUID().toString().replace("-", "").take(12)}",
             userId = currentUserId,
@@ -279,6 +338,22 @@ class VyroStudioViewModel(
         loadProjectIntoEditor(reowned)
         saveCurrentProject(silent = false)
         return true
+    }
+
+    fun importProjectJson(rawJson: String): Boolean {
+        val parsed = VyroProjectSerializer.fromJson(rawJson) ?: return false
+        return importParsedProject(parsed)
+    }
+
+    suspend fun importProjectArchive(context: Context, uri: Uri): Boolean {
+        val parsed = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    VyroArchiveManager.readProjectBundle(context, input)
+                }
+            }.getOrNull()
+        } ?: return false
+        return importParsedProject(parsed)
     }
 
     fun saveCurrentProject(silent: Boolean = false) {
@@ -740,6 +815,97 @@ class VyroStudioViewModel(
         }
     }
 
+    fun moveClipById(clipId: String, newStartMs: Long) {
+        commitMutation { proj ->
+            proj.copy(
+                tracks = proj.tracks.map { t ->
+                    if (t.locked || t.clips.none { it.id == clipId }) t
+                    else t.copy(
+                        clips = t.clips.map { c ->
+                            if (c.id == clipId) c.copy(startMs = newStartMs.coerceAtLeast(0L)) else c
+                        }.sortedBy { it.startMs }
+                    )
+                }
+            )
+        }
+    }
+
+    fun trimClipEdges(clipId: String, newStartMs: Long, newTrimStartMs: Long, newTrimEndMs: Long) {
+        commitMutation { proj ->
+            proj.copy(
+                tracks = proj.tracks.map { t ->
+                    if (t.locked || t.clips.none { it.id == clipId }) t
+                    else t.copy(
+                        clips = t.clips.map { clip ->
+                            if (clip.id != clipId) clip
+                            else if (clip.mediaType == MediaType.VIDEO || clip.mediaType == MediaType.AUDIO) {
+                                val clampedStart = newTrimStartMs.coerceIn(0L, (clip.sourceDurationMs - 300L).coerceAtLeast(0L))
+                                val clampedEnd = newTrimEndMs.coerceIn(clampedStart + 300L, clip.sourceDurationMs.coerceAtLeast(clampedStart + 300L))
+                                val newDur = ((clampedEnd - clampedStart) / clip.speed.coerceAtLeast(0.25f)).toLong().coerceAtLeast(300L)
+                                clip.copy(
+                                    startMs = newStartMs.coerceAtLeast(0L),
+                                    trimStartMs = clampedStart,
+                                    trimEndMs = clampedEnd,
+                                    durationMs = newDur
+                                )
+                            } else {
+                                val newDur = newTrimEndMs.coerceIn(400L, 60_000L)
+                                clip.copy(
+                                    startMs = newStartMs.coerceAtLeast(0L),
+                                    durationMs = newDur,
+                                    trimEndMs = newDur
+                                )
+                            }
+                        }.sortedBy { it.startMs }
+                    )
+                }
+            )
+        }
+    }
+
+    fun relinkClipMedia(clipId: String, uri: Uri) {
+        val targetClip = _activeProject.value.tracks.flatMap { it.clips }.firstOrNull { it.id == clipId } ?: return
+        viewModelScope.launch {
+            _isMediaBusy.value = true
+            try {
+                val inspected = MediaInspector.importAndInspect(
+                    context = app,
+                    sourceUri = uri,
+                    mediaType = targetClip.mediaType,
+                    fallbackName = targetClip.name
+                )
+                commitMutation { proj ->
+                    proj.copy(
+                        tracks = proj.tracks.map { t ->
+                            t.copy(
+                                clips = t.clips.map { c ->
+                                    if (c.id == clipId) {
+                                        val safeSrcDur = inspected.durationMs.coerceAtLeast(400L)
+                                        val safeTrimStart = c.trimStartMs.coerceIn(0L, (safeSrcDur - 400L).coerceAtLeast(0L))
+                                        val safeTrimEnd = c.trimEndMs.coerceIn(safeTrimStart + 400L, safeSrcDur)
+                                        c.copy(
+                                            mediaUri = inspected.localUri,
+                                            thumbnailPath = inspected.thumbnailPath ?: c.thumbnailPath,
+                                            waveformSamples = inspected.waveformSamples.ifEmpty { c.waveformSamples },
+                                            beatMarkersMs = inspected.beatMarkersMs.ifEmpty { c.beatMarkersMs },
+                                            sourceDurationMs = safeSrcDur,
+                                            trimStartMs = safeTrimStart,
+                                            trimEndMs = safeTrimEnd,
+                                            durationMs = if (c.mediaType == MediaType.IMAGE) c.durationMs else ((safeTrimEnd - safeTrimStart) / c.speed.coerceAtLeast(0.25f)).toLong().coerceAtLeast(300L)
+                                        )
+                                    } else c
+                                }
+                            )
+                        }
+                    )
+                }
+                _statusBanner.value = "Archivo reconectado para '${targetClip.name}'"
+            } finally {
+                _isMediaBusy.value = false
+            }
+        }
+    }
+
     fun setSelectedClipSpeed(speed: Float) {
         val s = speed.coerceIn(0.25f, 4.0f)
         updateSelectedClip { clip ->
@@ -859,6 +1025,22 @@ class VyroStudioViewModel(
                 orderIndex = idx
             )
             proj.copy(tracks = proj.tracks + newTrack)
+        }
+    }
+
+    fun removeTrack(trackId: String) {
+        commitMutation { proj ->
+            val target = proj.tracks.firstOrNull { it.id == trackId } ?: return@commitMutation proj
+            if (target.clips.isNotEmpty()) return@commitMutation proj
+            if (target.type == TrackType.VIDEO && proj.tracks.count { it.type == TrackType.VIDEO } <= 1) {
+                return@commitMutation proj
+            }
+            val remaining = proj.tracks.filterNot { it.id == trackId }
+                .mapIndexed { idx, t -> t.copy(orderIndex = idx) }
+            if (_selectedTrackId.value == trackId) {
+                _selectedTrackId.value = remaining.firstOrNull()?.id
+            }
+            proj.copy(tracks = remaining)
         }
     }
 
@@ -1177,11 +1359,25 @@ class VyroStudioViewModel(
                     MediaInspector.extractKeyframesForAi(app, clip, count = perClipCount)
                 }.take(6)
 
+                val audioCandidates = (project.tracks
+                    .filter { it.type == TrackType.AUDIO && !it.muted }
+                    .flatMap { it.clips } +
+                    project.tracks
+                        .filter { it.type == TrackType.VIDEO && !it.muted }
+                        .flatMap { it.clips })
+                    .filter { !it.muted && it.mediaUri.isNotBlank() && (it.mediaType == MediaType.AUDIO || it.mediaType == MediaType.VIDEO) }
+                    .distinctBy { it.id }
+                    .take(2)
+                val audioClips = audioCandidates.mapNotNull { clip ->
+                    MediaInspector.extractAudioSnippetForAi(app, clip)
+                }
+
                 val plan = aiService.generateCreativePlan(
                     taskType = taskType,
                     project = project,
                     keyframes = keyframes,
                     creativeDirectionPrompt = directionPrompt,
+                    audioClips = audioClips,
                     previousPlan = previousPlan,
                     userFeedback = userFeedback,
                     onStreamChunk = { partial ->
@@ -1278,15 +1474,20 @@ class VyroStudioViewModel(
                 tracks[textIdx] = target.copy(clips = (target.clips + newTextClips).sortedBy { it.startMs })
             }
 
-            // 3. Apply beat markers / cut proposals onto video clips
+            // 3. Apply beat markers AND split video clips at suggested cut timestamps
             if (plan.cutTimestampsMs.isNotEmpty()) {
+                val shouldSplit = plan.taskType == CreativeAiTaskType.BEAT_CUT_PROPOSAL ||
+                    plan.taskType == CreativeAiTaskType.AUTO_EDIT_INITIAL ||
+                    plan.cutTimestampsMs.size <= 12
                 tracks = tracks.map { t ->
                     if (t.type == TrackType.VIDEO) {
-                        t.copy(
-                            clips = t.clips.map { c ->
-                                c.copy(beatMarkersMs = (c.beatMarkersMs + plan.cutTimestampsMs).distinct().sorted())
-                            }
-                        )
+                        val marked = t.clips.map { c ->
+                            c.copy(beatMarkersMs = (c.beatMarkersMs + plan.cutTimestampsMs).distinct().sorted())
+                        }
+                        val finalClips = if (shouldSplit) {
+                            splitVideoClipsAtTimestamps(marked, plan.cutTimestampsMs)
+                        } else marked
+                        t.copy(clips = finalClips)
                     } else t
                 }.toMutableList()
             }
@@ -1397,16 +1598,6 @@ class VyroStudioViewModel(
     }
 
     // --- GITHUB UPDATES & ADMIN VERSION CONTROL ---
-    fun setCustomVersionLabel(version: String) {
-        val cleaned = version.trim().take(32)
-        if (cleaned.isNotBlank()) {
-            viewModelScope.launch {
-                preferences.setCustomVersionLabel(cleaned)
-                _statusBanner.value = "Versión de la app actualizada a v$cleaned"
-            }
-        }
-    }
-
     fun setGithubRepo(repoSlug: String) {
         viewModelScope.launch {
             val normalized = GitHubUpdateService.normalizeRepoSlug(repoSlug)
@@ -1419,11 +1610,105 @@ class VyroStudioViewModel(
         }
     }
 
+    fun dismissUpdatePrompt() {
+        val current = _activeUpdatePrompt.value ?: return
+        if (current.forceUpdate && !isAdminEmail(userEmail)) return
+        dismissedUpdateKeys.add(releasePromptKey(current))
+        _activeUpdatePrompt.value = null
+    }
+
+    fun refreshLatestGitHubBuild() {
+        viewModelScope.launch {
+            val targetRepo = _remoteReleaseInfo.value?.githubRepo?.takeIf {
+                it.isNotBlank() && !it.equals("axeldelvalle737/VYRO9", ignoreCase = true)
+            } ?: settings.value.githubRepo
+            val ghResult = githubUpdateService.fetchLatestGitHubRelease(targetRepo)
+            ghResult.onSuccess { gh ->
+                _latestGitHubRelease.value = gh
+                _statusBanner.value = "Build detectado en GitHub: v${gh.latestVersionName} (Build #${gh.latestVersionCode})"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "No se pudo consultar GitHub Releases"
+            }
+        }
+    }
+
+    private suspend fun refreshLatestGitHubBuildInternal(cloudRelease: AppReleaseInfo?) {
+        val targetRepo = cloudRelease?.githubRepo?.takeIf {
+            it.isNotBlank() && !it.equals("axeldelvalle737/VYRO9", ignoreCase = true)
+        } ?: settings.value.githubRepo
+        val ghRelease = githubUpdateService.fetchLatestGitHubRelease(targetRepo).getOrNull()
+        if (ghRelease != null) {
+            _latestGitHubRelease.value = ghRelease
+        }
+        val effective = resolveEffectiveRelease(
+            cloudRelease = cloudRelease,
+            ghRelease = ghRelease,
+            targetRepo = targetRepo,
+            allowDifferentRepoCloud = true
+        )
+        evaluateAndPromptUpdate(effective)
+    }
+
+    private fun resolveEffectiveRelease(
+        cloudRelease: AppReleaseInfo?,
+        ghRelease: AppReleaseInfo?,
+        targetRepo: String,
+        allowDifferentRepoCloud: Boolean
+    ): AppReleaseInfo? {
+        val cloudMatchesTarget = cloudRelease != null &&
+            GitHubUpdateService.normalizeRepoSlug(cloudRelease.githubRepo)
+                ?.equals(GitHubUpdateService.normalizeRepoSlug(targetRepo), ignoreCase = true) == true
+
+        if (cloudRelease != null && cloudMatchesTarget) {
+            if (ghRelease == null) return cloudRelease
+            val cmp = GitHubUpdateService.compareVersionNames(cloudRelease.latestVersionName, ghRelease.latestVersionName)
+            return when {
+                cmp > 0 -> cloudRelease
+                cmp == 0 -> {
+                    val useGhApk = ghRelease.hasApkAsset
+                    cloudRelease.copy(
+                        latestVersionCode = maxOf(cloudRelease.latestVersionCode, ghRelease.latestVersionCode),
+                        downloadUrl = if (useGhApk) ghRelease.downloadUrl else cloudRelease.downloadUrl,
+                        hasApkAsset = useGhApk
+                    )
+                }
+                else -> ghRelease
+            }
+        }
+        return ghRelease ?: if (allowDifferentRepoCloud) cloudRelease else null
+    }
+
+    private fun evaluateAndPromptUpdate(effective: AppReleaseInfo?) {
+        if (effective == null) return
+        val hasUpdate = GitHubUpdateService.isUpdateAvailable(
+            remoteVersionName = effective.latestVersionName,
+            remoteVersionCode = effective.latestVersionCode,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            isGitHubSource = effective.source == "GitHub Releases"
+        )
+        if (!hasUpdate) {
+            _activeUpdatePrompt.value = null
+            return
+        }
+        val key = releasePromptKey(effective)
+        if (effective.forceUpdate) {
+            if (!isAdminEmail(userEmail) || key !in dismissedUpdateKeys) {
+                _activeUpdatePrompt.value = effective
+            }
+        } else if (key !in dismissedUpdateKeys) {
+            _activeUpdatePrompt.value = effective
+        }
+    }
+
+    private fun releasePromptKey(info: AppReleaseInfo): String =
+        "${info.latestVersionName}#${info.latestVersionCode}#${info.forceUpdate}"
+
     fun checkForUpdates(customRepoSlug: String? = null) {
         viewModelScope.launch {
             _updateState.value = UpdateCheckState.Checking
             val currentSettings = settings.value
-            val installedVer = currentSettings.customVersionLabel.ifBlank { BuildConfig.VERSION_NAME }
+            val installedVer = BuildConfig.VERSION_NAME
             val explicitRepo = customRepoSlug?.trim()?.takeIf { it.isNotBlank() }
 
             // 1. Fetch Admin cloud release config from Firestore
@@ -1439,17 +1724,14 @@ class VyroStudioViewModel(
 
             // 2. Fetch latest release from GitHub Releases REST API
             val ghResult = githubUpdateService.fetchLatestGitHubRelease(targetRepo)
-            val ghRelease = ghResult.getOrNull()
+            val ghRelease = ghResult.getOrNull()?.also { _latestGitHubRelease.value = it }
 
-            val cloudMatchesTarget = cloudRelease != null &&
-                GitHubUpdateService.normalizeRepoSlug(cloudRelease.githubRepo)
-                    ?.equals(GitHubUpdateService.normalizeRepoSlug(targetRepo), ignoreCase = true) == true
-
-            val bestRemote = if (cloudMatchesTarget) {
-                listOfNotNull(ghRelease, cloudRelease).maxByOrNull { it.latestVersionCode }
-            } else {
-                ghRelease ?: if (explicitRepo == null) cloudRelease else null
-            }
+            val bestRemote = resolveEffectiveRelease(
+                cloudRelease = cloudRelease,
+                ghRelease = ghRelease,
+                targetRepo = targetRepo,
+                allowDifferentRepoCloud = explicitRepo == null
+            )
 
             if (bestRemote != null) {
                 val hasUpdate = GitHubUpdateService.isUpdateAvailable(
@@ -1459,6 +1741,10 @@ class VyroStudioViewModel(
                     installedVersionCode = BuildConfig.VERSION_CODE,
                     isGitHubSource = bestRemote.source == "GitHub Releases"
                 )
+                if (hasUpdate) {
+                    dismissedUpdateKeys.remove(releasePromptKey(bestRemote))
+                    _activeUpdatePrompt.value = bestRemote
+                }
                 _updateState.value = if (hasUpdate) {
                     UpdateCheckState.UpdateAvailable(bestRemote, installedVer)
                 } else {
@@ -1484,27 +1770,44 @@ class VyroStudioViewModel(
             _statusBanner.value = "Acceso denegado: solo $ADMIN_EMAIL puede publicar versiones"
             return
         }
+        val cleanVer = versionName.trim()
+        if (cleanVer.isBlank()) {
+            _statusBanner.value = "Escribe la versión (ej. 1.0.2)"
+            return
+        }
+        if (versionCode < 1) {
+            _statusBanner.value = "El número de Build debe ser mayor o igual a 1"
+            return
+        }
+        if (releaseNotes.trim().isBlank()) {
+            _statusBanner.value = "Escribe una descripción de los cambios"
+            return
+        }
         viewModelScope.launch {
-            val cleanVer = versionName.trim().ifBlank { BuildConfig.VERSION_NAME }
-            preferences.setCustomVersionLabel(cleanVer)
-            GitHubUpdateService.normalizeRepoSlug(githubRepo)?.let { preferences.setGithubRepo(it) }
+            _isPublishingRelease.value = true
+            try {
+                GitHubUpdateService.normalizeRepoSlug(githubRepo)?.let { preferences.setGithubRepo(it) }
 
-            val res = repository.publishAppReleaseConfig(
-                AppReleaseInfo(
-                    latestVersionName = cleanVer,
-                    latestVersionCode = versionCode.coerceAtLeast(1),
-                    githubRepo = githubRepo,
-                    downloadUrl = downloadUrl,
-                    releaseNotes = releaseNotes,
-                    forceUpdate = forceUpdate,
-                    updatedByEmail = ADMIN_EMAIL
+                val res = repository.publishAppReleaseConfig(
+                    AppReleaseInfo(
+                        latestVersionName = cleanVer,
+                        latestVersionCode = versionCode.coerceIn(1, 999999),
+                        githubRepo = githubRepo,
+                        downloadUrl = downloadUrl,
+                        releaseNotes = releaseNotes.trim(),
+                        forceUpdate = forceUpdate,
+                        updatedByEmail = ADMIN_EMAIL
+                    )
                 )
-            )
-            res.onSuccess { published ->
-                _remoteReleaseInfo.value = published
-                _statusBanner.value = "Versión v${published.latestVersionName} publicada y sincronizada"
-            }.onFailure { err ->
-                _statusBanner.value = err.localizedMessage ?: "No se pudo publicar en Firestore"
+                res.onSuccess { published ->
+                    _remoteReleaseInfo.value = published
+                    val mode = if (published.forceUpdate) "OBLIGATORIA" else "Opcional"
+                    _statusBanner.value = "✓ Versión v${published.latestVersionName} ($mode) publicada para todos"
+                }.onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "No se pudo publicar en Firestore"
+                }
+            } finally {
+                _isPublishingRelease.value = false
             }
         }
     }
@@ -1565,4 +1868,62 @@ fun formatShortDuration(ms: Long): String {
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return String.format("%02d:%02d", mins, secs)
+}
+
+internal fun splitVideoClipsAtTimestamps(
+    clips: List<TimelineClip>,
+    cutTimestampsMs: List<Long>,
+    minSegmentMs: Long = 350L
+): List<TimelineClip> {
+    if (cutTimestampsMs.isEmpty()) return clips
+    val sortedCuts = cutTimestampsMs.distinct().sorted()
+    val result = mutableListOf<TimelineClip>()
+    for (clip in clips) {
+        if (clip.mediaType != MediaType.VIDEO && clip.mediaType != MediaType.IMAGE) {
+            result.add(clip)
+            continue
+        }
+        val insideCuts = mutableListOf<Long>()
+        var lastBoundary = clip.startMs
+        for (cut in sortedCuts) {
+            if (cut >= lastBoundary + minSegmentMs && cut <= clip.endMs - minSegmentMs) {
+                insideCuts.add(cut)
+                lastBoundary = cut
+            }
+        }
+        if (insideCuts.isEmpty()) {
+            result.add(clip)
+            continue
+        }
+        val boundaries = listOf(clip.startMs) + insideCuts + listOf(clip.endMs)
+        for (segIdx in 0 until boundaries.lastIndex) {
+            val segStart = boundaries[segIdx]
+            val segEnd = boundaries[segIdx + 1]
+            val segDur = segEnd - segStart
+            val offsetFromClipStart = segStart - clip.startMs
+            val mediaOffset = (offsetFromClipStart * clip.speed).toLong()
+            val mediaSpan = (segDur * clip.speed).toLong().coerceAtLeast(250L)
+            val segTrimStart = (clip.trimStartMs + mediaOffset).coerceAtMost(clip.sourceDurationMs)
+            val segTrimEnd = if (clip.mediaType == MediaType.VIDEO) {
+                (segTrimStart + mediaSpan).coerceAtMost(clip.sourceDurationMs)
+            } else {
+                segDur
+            }
+            val segKeyframes = clip.keyframes
+                .filter { it.timeOffsetMs in offsetFromClipStart..(offsetFromClipStart + segDur) }
+                .map { it.copy(timeOffsetMs = (it.timeOffsetMs - offsetFromClipStart).coerceIn(0L, segDur)) }
+            result.add(
+                clip.copy(
+                    id = if (segIdx == 0) clip.id else "${clip.id}_c$segIdx",
+                    name = if (segIdx == 0) clip.name else "${clip.name} (${segIdx + 1})",
+                    startMs = segStart,
+                    durationMs = segDur,
+                    trimStartMs = segTrimStart,
+                    trimEndMs = segTrimEnd,
+                    keyframes = segKeyframes
+                )
+            )
+        }
+    }
+    return result.sortedBy { it.startMs }
 }

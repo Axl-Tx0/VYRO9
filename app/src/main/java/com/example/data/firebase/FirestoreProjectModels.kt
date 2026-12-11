@@ -185,7 +185,10 @@ data class VideoProjectDoc(
                     outlineWidth = (it["outlineWidth"] as? Number)?.toFloat() ?: 2f,
                     hasShadow = it["hasShadow"] as? Boolean ?: true,
                     animIn = enumByNameOrDefault(it["animIn"] as? String, TextAnimationType.POP),
-                    animOut = enumByNameOrDefault(it["animOut"] as? String, TextAnimationType.FADE)
+                    animOut = enumByNameOrDefault(it["animOut"] as? String, TextAnimationType.FADE),
+                    bgColorHex = (it["bgColorHex"] as? Number)?.toLong() ?: 0x00000000L,
+                    letterSpacingSp = (it["letterSpacingSp"] as? Number)?.toFloat() ?: 0f,
+                    uppercase = it["uppercase"] as? Boolean ?: false
                 )
             }
 
@@ -306,7 +309,10 @@ data class VideoProjectDoc(
                                 "outlineWidth" to tc.outlineWidth.toDouble(),
                                 "hasShadow" to tc.hasShadow,
                                 "animIn" to tc.animIn.name,
-                                "animOut" to tc.animOut.name
+                                "animOut" to tc.animOut.name,
+                                "bgColorHex" to tc.bgColorHex,
+                                "letterSpacingSp" to tc.letterSpacingSp.toDouble(),
+                                "uppercase" to tc.uppercase
                             )
                         }
                         clipMap

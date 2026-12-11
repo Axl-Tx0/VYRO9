@@ -98,6 +98,7 @@ class GitHubUpdateService {
                     )
                 }
                 val tag = json.optString("tag_name", BuildConfig.VERSION_NAME).trim().removePrefix("v")
+                val releaseName = json.optString("name", "")
                 val htmlUrl = json.optString("html_url", "https://github.com/$normalized/releases/latest")
                 val body = json.optString("body", "").ifBlank { "Actualización disponible en GitHub Releases." }
 
@@ -117,11 +118,14 @@ class GitHubUpdateService {
 
                 val safeUrl = (apkUrl ?: htmlUrl).takeIf { isTrustedGitHubUrl(it) }
                     ?: "https://github.com/$normalized/releases/latest"
+                val parsedBuildCode = parseBuildNumberFromText(releaseName)
+                    ?: parseBuildNumberFromText(body)
+                    ?: parseVersionCode(tag)
 
                 Result.success(
                     AppReleaseInfo(
                         latestVersionName = tag.ifBlank { BuildConfig.VERSION_NAME },
-                        latestVersionCode = parseVersionCode(tag).coerceAtLeast(BuildConfig.VERSION_CODE),
+                        latestVersionCode = parsedBuildCode.coerceAtLeast(1),
                         githubRepo = normalized,
                         downloadUrl = safeUrl,
                         releaseNotes = body.take(900),
@@ -150,6 +154,19 @@ class GitHubUpdateService {
             return if (ownerOk && repoOk) "${parts[0]}/${parts[1]}" else null
         }
 
+        fun compareVersionNames(leftVersion: String, rightVersion: String): Int {
+            val lParts = parseVersionParts(leftVersion)
+            val rParts = parseVersionParts(rightVersion)
+            if (lParts.isEmpty() || rParts.isEmpty()) return 0
+            val maxLen = maxOf(lParts.size, rParts.size)
+            for (i in 0 until maxLen) {
+                val l = lParts.getOrElse(i) { 0 }
+                val r = rParts.getOrElse(i) { 0 }
+                if (l != r) return l.compareTo(r)
+            }
+            return 0
+        }
+
         fun isUpdateAvailable(
             remoteVersionName: String,
             remoteVersionCode: Int,
@@ -160,18 +177,27 @@ class GitHubUpdateService {
             val rParts = parseVersionParts(remoteVersionName)
             val iParts = parseVersionParts(installedVersionName)
             if (rParts.isNotEmpty() && iParts.isNotEmpty()) {
-                val maxLen = maxOf(rParts.size, iParts.size)
-                for (i in 0 until maxLen) {
-                    val r = rParts.getOrElse(i) { 0 }
-                    val l = iParts.getOrElse(i) { 0 }
-                    if (r > l) return true
-                    if (r < l) return false
+                val cmp = compareVersionNames(remoteVersionName, installedVersionName)
+                if (cmp > 0) return true
+                if (cmp < 0) return false
+                // Equal semantic version (e.g. v1.0 == 1.0): trigger when build code is higher
+                // from Admin Cloud or explicit CI Build # metadata.
+                return if (isGitHubSource && remoteVersionCode >= 10000 && installedVersionCode < 10000) {
+                    false
+                } else {
+                    remoteVersionCode > installedVersionCode
                 }
-                // Equal semantic version (e.g. v1.0 == 1.0): GitHub tags lack Android versionCode,
-                // so only trigger build-code updates when published from Admin Cloud.
-                return if (isGitHubSource) false else remoteVersionCode > installedVersionCode
             }
             return remoteVersionCode > installedVersionCode
+        }
+
+        fun parseBuildNumberFromText(text: String): Int? {
+            if (text.isBlank()) return null
+            val match = Regex("(?:Build\\s*#?\\s*)(\\d{1,6})", RegexOption.IGNORE_CASE)
+                .find(text)
+                ?.groupValues
+                ?.getOrNull(1)
+            return match?.toIntOrNull()?.takeIf { it in 1..999999 }
         }
 
         fun isTrustedGitHubUrl(url: String): Boolean =

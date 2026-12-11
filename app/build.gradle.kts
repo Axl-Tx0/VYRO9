@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.vyro9.vmqzrx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = (project.findProperty("vyroVersionCode") as? String)?.toIntOrNull()
+    val ciVersionName = (project.findProperty("vyroVersionName") as? String)?.trim()?.takeIf { it.isNotBlank() }
+    versionCode = ciVersionCode ?: 1
+    versionName = ciVersionName ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

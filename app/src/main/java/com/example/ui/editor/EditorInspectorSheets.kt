@@ -93,7 +93,10 @@ import com.example.model.TimelineTrack
 import com.example.model.TrackType
 import com.example.model.TransitionType
 import com.example.model.VyroProject
+import com.example.ui.theme.EditorFontCategory
 import com.example.ui.theme.LocalVyroPalette
+import com.example.ui.theme.LocalVyroStrings
+import com.example.ui.theme.VyroFontCatalog
 import com.example.viewmodel.VyroStudioViewModel
 import com.example.viewmodel.formatTimeMs
 
@@ -268,6 +271,8 @@ fun EditorInspectorContent(
     playheadMs: Long,
     clipboardClip: TimelineClip?,
     viewModel: VyroStudioViewModel,
+    isSelectedClipMissingMedia: Boolean = false,
+    onRelinkSelectedClip: () -> Unit = {},
     onOpenImportMedia: () -> Unit,
     onOpenEffectsGallery: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -286,6 +291,8 @@ fun EditorInspectorContent(
                 selectedClip = selectedClip,
                 playheadMs = playheadMs,
                 clipboardClip = clipboardClip,
+                isMissingMedia = isSelectedClipMissingMedia,
+                onRelinkMedia = onRelinkSelectedClip,
                 viewModel = viewModel,
                 onOpenImportMedia = onOpenImportMedia
             )
@@ -319,10 +326,13 @@ private fun EditInspectorPanel(
     selectedClip: TimelineClip?,
     playheadMs: Long,
     clipboardClip: TimelineClip?,
+    isMissingMedia: Boolean,
+    onRelinkMedia: () -> Unit,
     viewModel: VyroStudioViewModel,
     onOpenImportMedia: () -> Unit
 ) {
     val palette = LocalVyroPalette.current
+    val strings = LocalVyroStrings.current
     var subSection by remember { mutableStateOf(EditSubSection.CUT_SPEED) }
 
     if (selectedClip == null) {
@@ -354,6 +364,17 @@ private fun EditInspectorPanel(
             }
         }
         return
+    }
+
+    if (isMissingMedia) {
+        OutlinedButton(
+            onClick = onRelinkMedia,
+            modifier = Modifier.fillMaxWidth().testTag("inspector_relink_button")
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, tint = palette.warning, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("${strings.replaceFile} (${selectedClip.name})", color = palette.warning)
+        }
     }
 
     // Quick Action Bar (Split, Duplicate, Copy, Paste, Freeze, Delete)
@@ -822,8 +843,12 @@ private fun TextInspectorPanel(
     var fontId by remember(selectedClip?.id) { mutableStateOf(existing?.fontFamilyId ?: "space_grotesk") }
     var fontSize by remember(selectedClip?.id) { mutableFloatStateOf(existing?.fontSizeSp ?: 28f) }
     var colorHex by remember(selectedClip?.id) { mutableLongStateOf(existing?.colorHex ?: 0xFFFFFFFF) }
+    var bgColorHex by remember(selectedClip?.id) { mutableLongStateOf(existing?.bgColorHex ?: 0x00000000L) }
+    var letterSpacingSp by remember(selectedClip?.id) { mutableFloatStateOf(existing?.letterSpacingSp ?: 0f) }
+    var uppercase by remember(selectedClip?.id) { mutableStateOf(existing?.uppercase ?: false) }
     var hasShadow by remember(selectedClip?.id) { mutableStateOf(existing?.hasShadow ?: true) }
     var animIn by remember(selectedClip?.id) { mutableStateOf(existing?.animIn ?: TextAnimationType.POP) }
+    var selectedFontCategory by remember { mutableStateOf(EditorFontCategory.ALL) }
 
     OutlinedTextField(
         value = textValue,
@@ -833,40 +858,80 @@ private fun TextInspectorPanel(
         modifier = Modifier.fillMaxWidth().testTag("text_overlay_input")
     )
 
+    // Font categories
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        listOf(
-            "space_grotesk" to "Space Grotesk",
-            "plus_jakarta_sans" to "Jakarta Sans",
-            "jetbrains_mono" to "JetBrains Mono"
-        ).forEach { (id, label) ->
-            val active = fontId == id
+        EditorFontCategory.entries.forEach { cat ->
+            val active = cat == selectedFontCategory
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (active) palette.primary.copy(alpha = 0.24f) else palette.surfaceCard)
+                    .border(1.dp, if (active) palette.primaryBright else palette.border, RoundedCornerShape(14.dp))
+                    .clickable { selectedFontCategory = cat }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = cat.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) palette.primaryBright else palette.textSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+
+    val visibleFonts = remember(selectedFontCategory) {
+        if (selectedFontCategory == EditorFontCategory.ALL) {
+            VyroFontCatalog.allFonts
+        } else {
+            VyroFontCatalog.allFonts.filter { it.category == selectedFontCategory }
+        }
+    }
+
+    // 20 real bundled fonts rendered with their own FontFamily
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        visibleFonts.forEach { fontOpt ->
+            val active = fontId == fontOpt.id
+            val previewFamily = remember(fontOpt.id) { VyroFontCatalog.resolveComposeFontFamily(fontOpt.id) }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) palette.primary else palette.surfaceCard)
-                    .clickable { fontId = id }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .border(1.dp, if (active) palette.primaryBright else palette.border, RoundedCornerShape(10.dp))
+                    .clickable { fontId = fontOpt.id }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("font_option_${fontOpt.id}")
             ) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) palette.onPrimary else palette.textPrimary)
+                Text(
+                    text = fontOpt.displayName,
+                    fontFamily = previewFamily,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) palette.onPrimary else palette.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 
     TransformSlider("Tamaño (${fontSize.toInt()} sp)", fontSize, 14f..54f) { fontSize = it }
+    TransformSlider("Espaciado letras (${String.format("%.1f", letterSpacingSp)})", letterSpacingSp, 0f..8f) { letterSpacingSp = it }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("Color:", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
+        Text("Texto:", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
         listOf(0xFFFFFFFF, 0xFFA855F7, 0xFF3B82F6, 0xFFEF4444, 0xFFFACC15, 0xFF000000).forEach { hex ->
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .background(Color(hex))
                     .border(
@@ -878,8 +943,39 @@ private fun TextInspectorPanel(
             )
         }
         Spacer(Modifier.weight(1f))
-        Text("Sombra", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+        Text("Sombra", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
         Switch(checked = hasShadow, onCheckedChange = { hasShadow = it })
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Fondo:", style = MaterialTheme.typography.labelLarge, color = palette.textSecondary)
+        listOf(0x00000000L, 0xCC09090FL, 0xDDA855F7L, 0xEEFFFFFFL, 0xEEFACC15L, 0xDDEF4444L).forEach { bgHex ->
+            val isNone = bgHex == 0x00000000L
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (isNone) palette.surfaceCard else Color(bgHex))
+                    .border(
+                        width = if (bgColorHex == bgHex) 2.5.dp else 1.dp,
+                        color = if (bgColorHex == bgHex) palette.primaryBright else palette.border,
+                        shape = CircleShape
+                    )
+                    .clickable { bgColorHex = bgHex },
+                contentAlignment = Alignment.Center
+            ) {
+                if (isNone) {
+                    Text("∅", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Text("MAYÚS", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+        Switch(checked = uppercase, onCheckedChange = { uppercase = it })
     }
 
     Row(
@@ -906,7 +1002,10 @@ private fun TextInspectorPanel(
         fontSizeSp = fontSize,
         colorHex = colorHex,
         hasShadow = hasShadow,
-        animIn = animIn
+        animIn = animIn,
+        bgColorHex = bgColorHex,
+        letterSpacingSp = letterSpacingSp,
+        uppercase = uppercase
     )
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1125,6 +1224,18 @@ private fun LayersInspectorPanel(
                     tint = if (track.locked) palette.warning else palette.textMuted,
                     modifier = Modifier.size(16.dp)
                 )
+            }
+            val canRemoveTrack = track.clips.isEmpty() &&
+                (track.type != TrackType.VIDEO || project.tracks.count { it.type == TrackType.VIDEO } > 1)
+            if (canRemoveTrack) {
+                IconButton(onClick = { viewModel.removeTrack(track.id) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = LocalVyroStrings.current.removeEmptyTrack,
+                        tint = palette.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }

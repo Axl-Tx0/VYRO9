@@ -22,6 +22,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
@@ -114,10 +115,11 @@ class VideoExportEngine(private val context: Context) {
         val totalTimelineMs = project.totalDurationMs.coerceAtLeast(1000L)
         val gapImageUri = MediaInspector.createGapBlackImage(context, targetW, targetH)
 
-        // 1. Build gap-padded Base Visual Sequence
+        // 1. Build gap-padded Base Visual Sequence (guarding against intra-track overlaps)
         val baseVisualItems = mutableListOf<EditedMediaItem>()
         var cursorMs = 0L
         baseClips.forEach { (clip, trackMuted) ->
+            if (clip.startMs + 40L < cursorMs) return@forEach
             if (clip.startMs > cursorMs + 40L) {
                 baseVisualItems.add(buildGapVisualItem(gapImageUri, clip.startMs - cursorMs, targetW, targetH, fps))
                 cursorMs = clip.startMs
@@ -133,23 +135,41 @@ class VideoExportEngine(private val context: Context) {
         val sequences = mutableListOf<EditedMediaItemSequence>()
         sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(baseVisualItems))
 
-        // 2. Optional Overlay VIDEO sequence (Overlay IMAGES are rendered directly in VyroCompositionCanvasOverlay)
-        val overlayVideoClips = overlayClips.filter { (c, _) -> c.mediaType == MediaType.VIDEO }
-        if (overlayVideoClips.isNotEmpty()) {
+        // 2. Per-track Overlay VIDEO sequences (up to 2 simultaneous video overlay tracks; Overlay IMAGES render in VyroCompositionCanvasOverlay)
+        val overlayVideoTracks = project.tracks
+            .filter { it.visible && it.type == TrackType.OVERLAY }
+            .sortedBy { it.orderIndex }
+            .mapNotNull { track ->
+                val vClips = track.clips
+                    .filter { it.mediaUri.isNotBlank() && it.mediaType == MediaType.VIDEO }
+                    .sortedBy { it.startMs }
+                if (vClips.isEmpty()) null else (track.muted to vClips)
+            }
+            .take(2)
+
+        val overlayClipsByInputId = mutableMapOf<Int, List<TimelineClip>>()
+        overlayVideoTracks.forEach { (trackMuted, vClips) ->
             val ovItems = mutableListOf<EditedMediaItem>()
+            val acceptedClips = mutableListOf<TimelineClip>()
             var ovCursor = 0L
-            overlayVideoClips.forEach { (clip, trackMuted) ->
+            vClips.forEach { clip ->
+                if (clip.startMs + 40L < ovCursor) return@forEach
                 if (clip.startMs > ovCursor + 40L) {
                     ovItems.add(buildGapVisualItem(gapImageUri, clip.startMs - ovCursor, targetW, targetH, fps))
                     ovCursor = clip.startMs
                 }
                 ovItems.add(buildEditedVisualItem(clip, trackMuted, targetW, targetH, fps))
+                acceptedClips.add(clip)
                 ovCursor = maxOf(ovCursor, clip.endMs)
             }
             if (totalTimelineMs > ovCursor + 40L) {
                 ovItems.add(buildGapVisualItem(gapImageUri, totalTimelineMs - ovCursor, targetW, targetH, fps))
             }
-            sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(ovItems))
+            if (acceptedClips.isNotEmpty()) {
+                val inputId = sequences.size
+                overlayClipsByInputId[inputId] = acceptedClips
+                sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(ovItems))
+            }
         }
 
         // 3. Simultaneous Audio Tracks (each TrackType.AUDIO gets its own gap-padded EditedMediaItemSequence)
@@ -212,8 +232,7 @@ class VideoExportEngine(private val context: Context) {
         val compositionBuilder = Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(compositionOverlay)))))
 
-        if (overlayVideoClips.isNotEmpty()) {
-            val activeVideoOverlaysOnly = overlayVideoClips.map { it.first }
+        if (overlayClipsByInputId.isNotEmpty()) {
             compositionBuilder.setVideoCompositorSettings(object : VideoCompositorSettings {
                 override fun getOutputSize(inputSizes: List<androidx.media3.common.util.Size>): androidx.media3.common.util.Size {
                     return androidx.media3.common.util.Size(targetW, targetH)
@@ -224,7 +243,8 @@ class VideoExportEngine(private val context: Context) {
                         return StaticOverlaySettings.Builder().build()
                     }
                     val timelineMs = presentationTimeUs / 1000L
-                    val activeOv = activeVideoOverlaysOnly.firstOrNull { timelineMs in it.startMs..it.endMs }
+                    val trackClips = overlayClipsByInputId[inputId].orEmpty()
+                    val activeOv = trackClips.firstOrNull { timelineMs in it.startMs..it.endMs }
                     return if (activeOv != null) {
                         val eval = KeyframeEvaluator.evaluateAt(activeOv, timelineMs)
                         StaticOverlaySettings.Builder()
@@ -399,8 +419,46 @@ class VideoExportEngine(private val context: Context) {
                             .build()
                     )
                 }
+                EffectType.WHIP_PAN -> {
+                    val sigma = (8f * ef.intensity).coerceIn(0.5f, 12f)
+                    videoEffects.add(GaussianBlur(sigma))
+                }
+                EffectType.HALATION -> {
+                    videoEffects.add(
+                        RgbAdjustment.Builder()
+                            .setRedScale(1f + 0.14f * ef.intensity)
+                            .setBlueScale((1f - 0.1f * ef.intensity).coerceAtLeast(0.6f))
+                            .build()
+                    )
+                }
+                EffectType.OLD_FILM -> {
+                    videoEffects.add(
+                        RgbAdjustment.Builder()
+                            .setRedScale(1f + 0.12f * ef.intensity)
+                            .setGreenScale(1f + 0.04f * ef.intensity)
+                            .setBlueScale((1f - 0.22f * ef.intensity).coerceAtLeast(0.45f))
+                            .build()
+                    )
+                    videoEffects.add(Contrast(0.18f * ef.intensity))
+                }
+                EffectType.THERMAL -> {
+                    videoEffects.add(Contrast(0.24f * ef.intensity))
+                }
+                EffectType.DUOTONE -> {
+                    val warm = (ef.paramA - 0.5f) * 0.35f * ef.intensity
+                    videoEffects.add(
+                        RgbAdjustment.Builder()
+                            .setRedScale((1f + warm).coerceIn(0.65f, 1.45f))
+                            .setBlueScale((1f - warm).coerceIn(0.65f, 1.45f))
+                            .build()
+                    )
+                }
                 else -> Unit
             }
+        }
+
+        if (clip.mediaType == MediaType.VIDEO) {
+            videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(fps.value.toFloat()))
         }
 
         videoEffects.add(

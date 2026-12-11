@@ -1,6 +1,9 @@
 package com.example.ui.editor
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,6 +100,7 @@ fun EditorScreen(
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val userRole by viewModel.userRole.collectAsStateWithLifecycle()
+    val missingMediaClipIds by viewModel.missingMediaClipIds.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(EditorToolTab.EDIT) }
     var inspectorExpanded by remember { mutableStateOf(false) }
@@ -104,6 +108,17 @@ fun EditorScreen(
     var showEffectsGallery by remember { mutableStateOf(false) }
     var isFullscreenPreview by remember { mutableStateOf(false) }
     var aspectMenuOpen by remember { mutableStateOf(false) }
+    var pendingRelinkClipId by remember { mutableStateOf<String?>(null) }
+
+    val relinkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val cid = pendingRelinkClipId
+        pendingRelinkClipId = null
+        if (uri != null && cid != null) {
+            viewModel.relinkClipMedia(cid, uri)
+        }
+    }
 
     val showWatermark = !userRole.isPro
 
@@ -272,6 +287,46 @@ fun EditorScreen(
             )
         }
 
+        if (missingMediaClipIds.isNotEmpty() && !isFullscreenPreview) {
+            val targetRelinkId = selectedClip?.id?.takeIf { it in missingMediaClipIds }
+                ?: missingMediaClipIds.first()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.warning.copy(alpha = 0.16f))
+                    .border(0.5.dp, palette.warning.copy(alpha = 0.6f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${strings.missingMediaBanner} (${missingMediaClipIds.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = strings.replaceFile,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.primaryBright,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.surfaceCard)
+                        .border(1.dp, palette.primaryBright.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            pendingRelinkClipId = targetRelinkId
+                            relinkLauncher.launch(arrayOf("video/*", "image/*", "audio/*", "*/*"))
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("editor_relink_missing_button")
+                )
+            }
+        }
+
         if (isFullscreenPreview) {
             EditorPreviewMonitor(
                 project = project,
@@ -391,6 +446,13 @@ fun EditorScreen(
                     playheadMs = playheadMs,
                     clipboardClip = clipboardClip,
                     viewModel = viewModel,
+                    isSelectedClipMissingMedia = selectedClip?.id in missingMediaClipIds,
+                    onRelinkSelectedClip = {
+                        selectedClip?.let {
+                            pendingRelinkClipId = it.id
+                            relinkLauncher.launch(arrayOf("video/*", "image/*", "audio/*", "*/*"))
+                        }
+                    },
                     onOpenImportMedia = { showMediaImport = true },
                     onOpenEffectsGallery = { showEffectsGallery = true },
                     modifier = Modifier
@@ -406,10 +468,14 @@ fun EditorScreen(
                 playheadMs = playheadMs,
                 selectedClipId = selectedClipId,
                 pxPerSecDp = timelineZoom,
+                isPlaying = isPlaying,
                 onSeekMs = { viewModel.setPlayhead(it) },
                 onSelectClip = { tid, cid -> viewModel.selectClip(tid, cid) },
+                onMoveClip = { cid, newStart -> viewModel.moveClipById(cid, newStart) },
+                onTrimClipEdges = { cid, newStart, trimS, trimE -> viewModel.trimClipEdges(cid, newStart, trimS, trimE) },
                 onToggleTrackVisible = { viewModel.toggleTrackVisible(it) },
                 onToggleTrackMuted = { viewModel.toggleTrackMuted(it) },
+                onAddTrack = { trackType -> viewModel.addTrack(trackType) },
                 onAddMediaClicked = { showMediaImport = true },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -483,6 +549,13 @@ fun EditorScreen(
                         playheadMs = playheadMs,
                         clipboardClip = clipboardClip,
                         viewModel = viewModel,
+                        isSelectedClipMissingMedia = selectedClip?.id in missingMediaClipIds,
+                        onRelinkSelectedClip = {
+                            selectedClip?.let {
+                                pendingRelinkClipId = it.id
+                                relinkLauncher.launch(arrayOf("video/*", "image/*", "audio/*", "*/*"))
+                            }
+                        },
                         onOpenImportMedia = { showMediaImport = true },
                         onOpenEffectsGallery = { showEffectsGallery = true },
                         modifier = Modifier.fillMaxSize()
@@ -495,13 +568,17 @@ fun EditorScreen(
                 playheadMs = playheadMs,
                 selectedClipId = selectedClipId,
                 pxPerSecDp = timelineZoom,
+                isPlaying = isPlaying,
                 onSeekMs = { viewModel.setPlayhead(it) },
                 onSelectClip = { tid, cid ->
                     viewModel.selectClip(tid, cid)
                     inspectorExpanded = true
                 },
+                onMoveClip = { cid, newStart -> viewModel.moveClipById(cid, newStart) },
+                onTrimClipEdges = { cid, newStart, trimS, trimE -> viewModel.trimClipEdges(cid, newStart, trimS, trimE) },
                 onToggleTrackVisible = { viewModel.toggleTrackVisible(it) },
                 onToggleTrackMuted = { viewModel.toggleTrackMuted(it) },
+                onAddTrack = { trackType -> viewModel.addTrack(trackType) },
                 onAddMediaClicked = { showMediaImport = true },
                 modifier = Modifier
                     .fillMaxWidth()

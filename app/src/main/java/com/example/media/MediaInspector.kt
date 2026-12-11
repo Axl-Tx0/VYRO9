@@ -229,6 +229,108 @@ object MediaInspector {
     }
 
     /**
+     * Extracts up to ~6 MB of playable audio (.m4a or .wav) from an AUDIO or VIDEO clip
+     * so Gemini AI can transcribe real speech and analyze real music beats.
+     */
+    suspend fun extractAudioSnippetForAi(
+        context: Context,
+        clip: TimelineClip,
+        maxBytes: Int = 5_500_000
+    ): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+        if (clip.mediaUri.isBlank()) return@withContext null
+        if (clip.mediaType != MediaType.AUDIO && clip.mediaType != MediaType.VIDEO) return@withContext null
+
+        try {
+            val uri = Uri.parse(clip.mediaUri)
+            // Fast path for small standalone audio files
+            if (clip.mediaType == MediaType.AUDIO && uri.scheme == "file" && uri.path != null) {
+                val f = File(uri.path!!)
+                if (f.exists() && f.length() in 1L..maxBytes.toLong()) {
+                    val mime = when {
+                        f.name.endsWith(".wav", ignoreCase = true) -> "audio/wav"
+                        f.name.endsWith(".mp3", ignoreCase = true) -> "audio/mp3"
+                        else -> "audio/mp4"
+                    }
+                    return@withContext f.readBytes() to mime
+                }
+            }
+
+            // Extract just the audio track into a trimmed .m4a temp file via MediaExtractor + MediaMuxer
+            val extractor = MediaExtractor()
+            val tempOut = File(context.cacheDir, "ai_audio_${UUID.randomUUID().toString().take(8)}.m4a")
+            var muxer: MediaMuxer? = null
+            var muxerStarted = false
+            try {
+                if (uri.scheme == "file" && uri.path != null) {
+                    extractor.setDataSource(uri.path!!)
+                } else {
+                    extractor.setDataSource(context, uri, null)
+                }
+
+                var audioTrackIdx = -1
+                var audioFormat: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIdx = i
+                        audioFormat = fmt
+                        break
+                    }
+                }
+                if (audioTrackIdx < 0 || audioFormat == null) return@withContext null
+
+                extractor.selectTrack(audioTrackIdx)
+                val startUs = clip.trimStartMs.coerceAtLeast(0L) * 1000L
+                val endUs = (clip.trimStartMs + minOf(clip.durationMs, 90_000L)).coerceAtLeast(clip.trimStartMs + 1000L) * 1000L
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+                muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val outTrack = muxer.addTrack(audioFormat)
+                muxer.start()
+                muxerStarted = true
+
+                val buffer = ByteBuffer.allocate(256 * 1024)
+                val info = MediaCodec.BufferInfo()
+                var writtenBytes = 0
+
+                while (writtenBytes < maxBytes) {
+                    val sampleSize = extractor.readSampleData(buffer, 0)
+                    if (sampleSize < 0) break
+                    val sampleTime = extractor.sampleTime
+                    if (sampleTime > endUs) break
+                    info.offset = 0
+                    info.size = sampleSize
+                    info.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else 0
+                    muxer.writeSampleData(outTrack, buffer, info)
+                    writtenBytes += sampleSize
+                    extractor.advance()
+                }
+                if (muxerStarted) {
+                    muxer.stop()
+                    muxerStarted = false
+                }
+                if (tempOut.exists() && tempOut.length() in 128L..maxBytes.toLong()) {
+                    tempOut.readBytes() to "audio/mp4"
+                } else null
+            } finally {
+                runCatching {
+                    if (muxerStarted) muxer?.stop()
+                    muxer?.release()
+                }
+                runCatching { extractor.release() }
+                runCatching { tempOut.delete() }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio extraction for AI skipped for ${clip.name}", e)
+            null
+        }
+    }
+
+    /**
      * Extracts real PCM audio waveform & detects beat energy peaks via MediaExtractor + MediaCodec.
      */
     private fun analyzeAudioStream(
@@ -718,6 +820,59 @@ object MediaInspector {
         File(context.filesDir, "thumbs").deleteRecursively()
         File(context.filesDir, "exports").deleteRecursively()
         context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    fun findMissingLocalMediaClipIds(project: com.example.model.VyroProject): Set<String> {
+        val missing = mutableSetOf<String>()
+        project.tracks.forEach { track ->
+            track.clips.forEach { clip ->
+                if ((clip.mediaType == MediaType.VIDEO || clip.mediaType == MediaType.IMAGE || clip.mediaType == MediaType.AUDIO) &&
+                    clip.mediaUri.isNotBlank()
+                ) {
+                    val uri = Uri.parse(clip.mediaUri)
+                    if (uri.scheme == "file" && uri.path != null && !File(uri.path!!).exists()) {
+                        missing.add(clip.id)
+                    } else if (clip.mediaUri.startsWith("vyrobundle://")) {
+                        missing.add(clip.id)
+                    }
+                }
+            }
+        }
+        return missing
+    }
+
+    fun pruneOrphanedMediaFiles(context: Context, allProjects: List<com.example.model.VyroProject>): Int {
+        val referencedPaths = mutableSetOf<String>()
+        allProjects.forEach { proj ->
+            proj.tracks.forEach { track ->
+                track.clips.forEach { clip ->
+                    if (clip.mediaUri.isNotBlank()) {
+                        val u = Uri.parse(clip.mediaUri)
+                        if (u.scheme == "file" && u.path != null) referencedPaths.add(File(u.path!!).canonicalPath)
+                    }
+                    if (!clip.thumbnailPath.isNullOrBlank()) {
+                        runCatching { referencedPaths.add(File(clip.thumbnailPath).canonicalPath) }
+                    }
+                }
+            }
+        }
+        val managedDirs = listOf(
+            File(context.filesDir, "media"),
+            File(context.filesDir, "cutouts"),
+            File(context.filesDir, "freeze"),
+            File(context.filesDir, "thumbs")
+        )
+        val cutoffMs = System.currentTimeMillis() - 60_000L
+        var removed = 0
+        managedDirs.forEach { dir ->
+            dir.listFiles()?.forEach { f ->
+                val canon = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                if (f.isFile && f.lastModified() < cutoffMs && canon !in referencedPaths) {
+                    if (f.delete()) removed++
+                }
+            }
+        }
+        return removed
     }
 
     private fun drawSampleFrame(

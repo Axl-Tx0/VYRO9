@@ -21,6 +21,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -247,6 +249,38 @@ class ProjectRepository(
         }
     }
 
+    fun observeAppReleaseConfig(): Flow<AppReleaseInfo?> {
+        if (auth.currentUser == null) return flowOf(null)
+        val docPath = "app_config/release"
+        return db.collection("app_config").document("release")
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snap ->
+                val doc = snap.toObject(AppReleaseDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return@map null
+                AppReleaseInfo(
+                    latestVersionName = doc.latestVersionName,
+                    latestVersionCode = doc.latestVersionCode.toInt().coerceAtLeast(1),
+                    githubRepo = doc.githubRepo,
+                    downloadUrl = doc.downloadUrl,
+                    releaseNotes = doc.releaseNotes,
+                    forceUpdate = doc.forceUpdate,
+                    updatedByEmail = doc.updatedByEmail,
+                    source = "Nube Administrador"
+                )
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val ex = firestoreError ?: (error as? Exception)
+                if (ex != null && auth.currentUser != null) {
+                    handleFirestoreError(ex, OperationType.GET, docPath)
+                }
+                emit(null)
+            }
+    }
+
     suspend fun fetchAppReleaseConfig(): AppReleaseInfo? {
         val docPath = "app_config/release"
         return try {
@@ -311,6 +345,30 @@ class ProjectRepository(
             handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
+    }
+
+    fun observeUserProStatus(email: String?): Flow<Boolean> {
+        val clean = email?.trim()?.lowercase().orEmpty()
+        if (clean.isBlank()) return flowOf(false)
+        if (isAdminEmail(clean)) return flowOf(true)
+        val docPath = "pro_members/$clean"
+        return db.collection("pro_members").document(clean)
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snap ->
+                val doc = snap.toObject(ProMemberDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                doc?.active == true && doc.plan == "PRO"
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val ex = firestoreError ?: (error as? Exception)
+                if (ex != null && auth.currentUser != null) {
+                    handleFirestoreError(ex, OperationType.GET, docPath)
+                }
+                emit(false)
+            }
     }
 
     suspend fun checkUserProStatus(email: String?): Boolean {
