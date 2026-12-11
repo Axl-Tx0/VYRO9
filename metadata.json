@@ -1,0 +1,6 @@
+{
+  "name": "VYRO9",
+  "description": "VYRO9 Professional Video Editing Studio with multitrack timeline, keyframes, effects, templates, real video export, and Creative AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

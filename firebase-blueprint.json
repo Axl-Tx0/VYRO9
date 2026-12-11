@@ -1,0 +1,203 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "VYRO9 user preferences, theme selection, and studio configuration.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Sign-In."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["NEBULA", "PULSE", "INFERNO", "CHROME"],
+          "description": "Active official VYRO9 theme."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["es", "en"],
+          "description": "Preferred UI language code."
+        },
+        "previewQuality": {
+          "type": "string",
+          "enum": ["AUTO", "LOW", "HIGH"],
+          "description": "Timeline preview playback quality."
+        },
+        "autoSaveEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic project saving is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "theme", "language", "previewQuality", "autoSaveEnabled", "createdAt", "updatedAt"]
+    },
+    "VideoProject": {
+      "title": "VideoProject",
+      "description": "VYRO9 multitrack video editing project structure synced to cloud.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Project title."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16", "1:1", "4:5"],
+          "description": "Project canvas aspect ratio."
+        },
+        "resolution": {
+          "type": "string",
+          "enum": ["720p", "1080p", "2K", "4K"],
+          "description": "Target export resolution."
+        },
+        "fps": {
+          "type": "integer",
+          "enum": [24, 30, 60],
+          "description": "Target project frame rate."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Total timeline duration in milliseconds."
+        },
+        "clipCount": {
+          "type": "integer",
+          "description": "Total number of clips across all tracks."
+        },
+        "templateTag": {
+          "type": "string",
+          "description": "Optional template category tag."
+        },
+        "previewSummary": {
+          "type": "string",
+          "description": "Optional short summary of clips/effects."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Native list of track and clip descriptor maps."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Project-level settings map (BPM, export preset, etc.)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last edit (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "aspectRatio", "resolution", "fps", "durationMs", "clipCount", "tracks", "settings", "createdAt", "updatedAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Admin-published VYRO9 release version and GitHub update metadata.",
+      "type": "object",
+      "properties": {
+        "latestVersionName": {
+          "type": "string",
+          "description": "Published semantic version name, e.g. 1.1.0."
+        },
+        "latestVersionCode": {
+          "type": "integer",
+          "description": "Published integer build code."
+        },
+        "githubRepo": {
+          "type": "string",
+          "description": "GitHub repository in owner/repo format."
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "Verified HTTPS GitHub Releases URL."
+        },
+        "releaseNotes": {
+          "type": "string",
+          "description": "Changelog notes written by admin."
+        },
+        "forceUpdate": {
+          "type": "boolean",
+          "description": "Whether the update is marked as recommended/priority."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "description": "Verified admin email that published this release metadata."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": ["latestVersionName", "latestVersionCode", "githubRepo", "downloadUrl", "releaseNotes", "forceUpdate", "updatedByEmail", "updatedAt"]
+    },
+    "ProMember": {
+      "title": "ProMember",
+      "description": "VYRO9 Pro subscription entitlement managed by the admin.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase Google email granted Pro access."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["PRO"],
+          "description": "Active Pro tier identifier."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether Pro access is currently active."
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "Admin email that granted Pro access."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of entitlement update."
+        }
+      },
+      "required": ["email", "plan", "active", "grantedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User preferences and VYRO9 studio settings."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/VideoProject" },
+      "description": "User-owned VYRO9 multitrack video projects."
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/AppReleaseConfig" },
+      "description": "Admin-managed app release and GitHub update configuration."
+    },
+    "/pro_members/{emailKey}": {
+      "schema": { "$ref": "#/entities/ProMember" },
+      "description": "Pro role grants managed by admin axeldelvalle737@gmail.com."
+    }
+  }
+}

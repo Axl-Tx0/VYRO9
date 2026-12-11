@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left metallic silver wing of VYRO9 V-emblem -->
+    <path android:pathData="M24,29 L41.5,29 L54,60 L54,81 L45.5,81 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="24"
+                android:startY="29"
+                android:endX="54"
+                android:endY="81"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFD8D6E8" android:offset="0.55" />
+                <item android:color="#FF9D97B8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Right electric violet wing of VYRO9 V-emblem -->
+    <path android:pathData="M54,60 L66.5,29 L84,29 L62.5,81 L54,81 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="84"
+                android:startY="29"
+                android:endX="54"
+                android:endY="81"
+                android:type="linear">
+                <item android:color="#FFC084FC" android:offset="0.0" />
+                <item android:color="#FF8B5CF6" android:offset="0.5" />
+                <item android:color="#FF5B21B6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle inner bevel highlight -->
+    <path
+        android:pathData="M54,60 L66.5,29 L70.5,29 L56.5,64 Z"
+        android:fillColor="#44FFFFFF" />
+</vector>

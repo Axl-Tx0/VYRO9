@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'axeldelvalle737@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 100 &&
+             data.theme is string &&
+             data.theme in ['NEBULA', 'PULSE', 'INFERNO', 'CHROME'] &&
+             data.language is string &&
+             data.language in ['es', 'en'] &&
+             data.previewQuality is string &&
+             data.previewQuality in ['AUTO', 'LOW', 'HIGH'] &&
+             data.autoSaveEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidVideoProject(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 100 &&
+             data.aspectRatio is string &&
+             data.aspectRatio in ['16:9', '9:16', '1:1', '4:5'] &&
+             data.resolution is string &&
+             data.resolution in ['720p', '1080p', '2K', '4K'] &&
+             data.fps is int &&
+             data.fps in [24, 30, 60] &&
+             data.durationMs is int &&
+             data.durationMs >= 0 &&
+             data.durationMs <= 86400000 &&
+             data.clipCount is int &&
+             data.clipCount >= 0 &&
+             data.clipCount <= 500 &&
+             (!('templateTag' in data) || (data.templateTag is string && data.templateTag.size() <= 60)) &&
+             (!('previewSummary' in data) || (data.previewSummary is string && data.previewSummary.size() <= 200)) &&
+             data.tracks is list &&
+             data.tracks.size() <= 32 &&
+             data.settings is map &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'theme', 'language',
+                         'previewQuality', 'autoSaveEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'theme', 'language',
+                         'previewQuality', 'autoSaveEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'theme', 'language',
+                         'previewQuality', 'autoSaveEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'aspectRatio', 'resolution', 'fps',
+                           'durationMs', 'clipCount', 'tracks', 'settings',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'aspectRatio', 'resolution', 'fps',
+                           'durationMs', 'clipCount', 'templateTag', 'previewSummary',
+                           'tracks', 'settings', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVideoProject(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidVideoProject(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'aspectRatio', 'resolution', 'fps',
+                           'durationMs', 'clipCount', 'templateTag', 'previewSummary',
+                           'tracks', 'settings', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+    }
+
+    function isValidAppRelease(data) {
+      return data.latestVersionName is string &&
+             data.latestVersionName.size() >= 1 &&
+             data.latestVersionName.size() <= 32 &&
+             data.latestVersionCode is int &&
+             data.latestVersionCode >= 1 &&
+             data.latestVersionCode <= 999999 &&
+             data.githubRepo is string &&
+             data.githubRepo.size() >= 3 &&
+             data.githubRepo.size() <= 120 &&
+             data.downloadUrl is string &&
+             data.downloadUrl.size() >= 12 &&
+             data.downloadUrl.size() <= 300 &&
+             data.downloadUrl.matches('^https://github\\.com/.*') &&
+             data.releaseNotes is string &&
+             data.releaseNotes.size() <= 1000 &&
+             data.forceUpdate is bool &&
+             data.updatedByEmail is string &&
+             data.updatedByEmail == 'axeldelvalle737@gmail.com' &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && docId == 'release';
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               docId == 'release' &&
+                               incoming().keys().hasAll([
+                                 'latestVersionName', 'latestVersionCode', 'githubRepo',
+                                 'downloadUrl', 'releaseNotes', 'forceUpdate',
+                                 'updatedByEmail', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'latestVersionName', 'latestVersionCode', 'githubRepo',
+                                 'downloadUrl', 'releaseNotes', 'forceUpdate',
+                                 'updatedByEmail', 'updatedAt'
+                               ]) &&
+                               isValidAppRelease(incoming());
+      allow delete: if false;
+    }
+
+    function isValidProMember(data, emailKey) {
+      return data.email is string &&
+             data.email.size() >= 5 &&
+             data.email.size() <= 128 &&
+             data.email.lower() == emailKey.lower() &&
+             data.plan is string &&
+             data.plan == 'PRO' &&
+             data.active is bool &&
+             data.grantedBy is string &&
+             data.grantedBy == 'axeldelvalle737@gmail.com' &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /pro_members/{emailKey} {
+      allow get: if isAdmin() || (
+                    isSignedIn() &&
+                    request.auth.token.email != null &&
+                    request.auth.token.email_verified == true &&
+                    emailKey.lower() == request.auth.token.email.lower()
+                  );
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               emailKey.size() >= 5 &&
+                               emailKey.size() <= 128 &&
+                               incoming().keys().hasAll(['email', 'plan', 'active', 'grantedBy', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['email', 'plan', 'active', 'grantedBy', 'updatedAt']) &&
+                               isValidProMember(incoming(), emailKey);
+      allow delete: if isAdmin();
+    }
+  }
+}

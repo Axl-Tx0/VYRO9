@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">VYRO9</string>
+    <string name="app_subtitle">PROFESSIONAL VIDEO EDITING STUDIO</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_projects">Proyectos</string>
+    <string name="nav_templates">Plantillas</string>
+    <string name="nav_ai">IA</string>
+    <string name="action_new_project">Nuevo proyecto</string>
+    <string name="action_edit_video">Editar video</string>
+    <string name="action_creative_ai">IA Creativa</string>
+    <string name="action_templates">Plantillas</string>
+    <string name="action_projects">Proyectos</string>
+    <string name="action_export">Exportar</string>
+    <string name="action_settings">Ajustes</string>
+    <string name="action_help">Ayuda</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="sign_out">Cerrar sesión</string>
+</resources>
